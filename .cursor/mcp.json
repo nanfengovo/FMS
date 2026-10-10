@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "matlab": {
+      "command": "matlab-mcp-server",
+      "args": []
+    }
+  }
+}
