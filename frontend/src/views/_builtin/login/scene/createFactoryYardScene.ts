@@ -879,69 +879,8 @@ export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
   gridMat.opacity = dark ? 0.10 : 0.05;
   scene.add(gridHelper);
 
-  // 5. Cleanroom Optical Laser Highway & AMRs
-  // The equipment is rendered in high-definition photorealism by the backdrop image.
-  // Three.js provides the interactive digital twin layer: real-time AMRs, laser paths, and telemetry.
-
-  // 6. Navigation Laser Network (Orthogonal Highway with Fillets)
-  const path1Points = [
-    new THREE.Vector3(-3.4, 0, 3.8),
-    new THREE.Vector3(-1.6, 0, 2.2),
-    new THREE.Vector3(-1.0, 0, 0.4),
-    new THREE.Vector3(-1.1, 0, -2.4)
-  ];
-  const path1 = createLaserPathMesh(path1Points, mats);
-  scene.add(path1.group);
-
-  const path2Points = [
-    new THREE.Vector3(-1.0, 0, 0.4),
-    new THREE.Vector3(1.8, 0, 0.4),
-    new THREE.Vector3(3.6, 0, -1.2),
-    new THREE.Vector3(4.2, 0, -2.4)
-  ];
-  const path2 = createLaserPathMesh(path2Points, mats);
-  scene.add(path2.group);
-
-  // 7. Interactive Foreground Hero AMR (Autonomous Mobile Robot)
-  const heroAmr = createCleanroomAmr(mats, true, 'cyan');
-  heroAmr.position.set(-0.6, 0, 2.6);
-  heroAmr.rotation.y = -Math.PI / 4.8;
-  scene.add(heroAmr);
-
-  // Dynamic radar scanning ring for Hero AMR
-  const radarScanGeo = new THREE.RingGeometry(0.85, 0.96, 48);
-  const radarScanMat = new THREE.MeshBasicMaterial({
-    color: 0x00e5ff,
-    transparent: true,
-    opacity: 0.75,
-    side: THREE.DoubleSide,
-    depthWrite: false
-  });
-  const radarRing = new THREE.Mesh(radarScanGeo, radarScanMat);
-  radarRing.rotation.x = -Math.PI / 2;
-  radarRing.position.y = 0.015;
-  heroAmr.add(radarRing);
-
-  // Hero AMR Floating Holographic HUD
-  const heroHud = createAmrHudSprite('AMR-001', 'CRUISING', '#00e5ff');
-  heroHud.position.set(0, 1.45, 0);
-  heroAmr.add(heroHud);
-
-  // 8. Active Patrol AMRs moving along laser guide curves
-  const patrol1 = createCleanroomAmr(mats, true, 'green');
-  scene.add(patrol1);
-  const patrolHud1 = createAmrHudSprite('AMR-003', 'DISPATCHED', '#3ee0c8');
-  patrolHud1.position.set(0, 1.35, 0);
-  patrol1.add(patrolHud1);
-
-  const patrol2 = createCleanroomAmr(mats, true, 'amber');
-  scene.add(patrol2);
-  const patrolHud2 = createAmrHudSprite('AMR-012', 'TRANSFER', '#f0b429');
-  patrolHud2.position.set(0, 1.35, 0);
-  patrol2.add(patrolHud2);
-
-  // 9. Cleanroom Floating Optical Motes (microscopic particles drifting in cleanroom illumination)
-  const moteCount = 50;
+  // 5. Cleanroom Floating Optical Motes (Atmospheric micro-particles drifting in cleanroom illumination)
+  const moteCount = 65;
   const moteGeo = new THREE.BufferGeometry();
   const motePositions = new Float32Array(moteCount * 3);
   const moteVelocities: { x: number; y: number; z: number }[] = [];
@@ -998,39 +937,6 @@ export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
     // Dynamic lighting subtle breathing
     junctionLight.intensity = 2.0 + Math.sin(t * 2.0) * 0.4;
     chargingLight.intensity = 2.2 + Math.cos(t * 1.8) * 0.3;
-
-    // Hero AMR subtle suspension float & interactive cursor heading tracking
-    const heroBaseYaw = -Math.PI / 4.8;
-    heroAmr.rotation.y = heroBaseYaw + curParallaxX * 0.16;
-    heroAmr.position.y = Math.sin(t * 1.8) * 0.008;
-    radarRing.rotation.z = t * 2.2;
-    radarRing.scale.setScalar(1.0 + Math.sin(t * 3.0) * 0.06);
-
-    // Patrol AMR 1 movement along path 1
-    const t1 = (t * 0.065) % 1.0;
-    const p1 = path1.curve.getPointAt(t1);
-    const tan1 = path1.curve.getTangentAt(t1);
-    patrol1.position.set(p1.x, 0, p1.z);
-    patrol1.rotation.y = Math.atan2(tan1.x, tan1.z);
-    const wheels1 = patrol1.userData.wheels as any[];
-    if (wheels1) {
-      wheels1.forEach(w => {
-        if (w.children[0]) w.children[0].rotation.y += dt * 8.0;
-      });
-    }
-
-    // Patrol AMR 2 movement along path 2
-    const t2 = ((t * 0.052) + 0.5) % 1.0;
-    const p2 = path2.curve.getPointAt(t2);
-    const tan2 = path2.curve.getTangentAt(t2);
-    patrol2.position.set(p2.x, 0, p2.z);
-    patrol2.rotation.y = Math.atan2(tan2.x, tan2.z);
-    const wheels2 = patrol2.userData.wheels as any[];
-    if (wheels2) {
-      wheels2.forEach(w => {
-        if (w.children[0]) w.children[0].rotation.y += dt * 6.5;
-      });
-    }
 
     // Drifting cleanroom optical motes
     const mPos = moteGeo.attributes.position.array as Float32Array;
