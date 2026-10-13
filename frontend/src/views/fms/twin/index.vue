@@ -7,6 +7,7 @@ import { useSimulationStore } from '@/store/modules/simulation';
 import { useMapStore } from '@/store/modules/map';
 import { actionPhaseLabel, nodeCaption, nodeTypeLabel, pathDirectionLabel, vehicleActivityLabel, vehicleStatusLabel } from '@/utils/fms-display';
 import { fmsApi } from '@/service/api/fms';
+import { resolveVehicleModelType, type AmrModelType } from '@/components/fms/twin/vehicle-view';
 
 const simStore = useSimulationStore();
 const mapStore = useMapStore();
@@ -17,6 +18,26 @@ const recorderOpen = ref(false);
 const following = ref(false);
 const togglingIgnoreResource = ref(false);
 const togglingOnline = ref(false);
+
+const vehicleModelOverrides = ref<Record<string, AmrModelType>>({});
+const globalModelType = ref<'auto' | 'collaborative' | 'lifter'>('auto');
+
+function getVehicleModelType(vehicle?: Fms.VehicleDto | null): AmrModelType {
+  if (!vehicle) return 'collaborative';
+  return resolveVehicleModelType(
+    vehicle,
+    globalModelType.value !== 'auto'
+      ? globalModelType.value
+      : vehicleModelOverrides.value[vehicle.id]
+  );
+}
+
+function setVehicleModelType(vehicleId: string, type: AmrModelType) {
+  vehicleModelOverrides.value = {
+    ...vehicleModelOverrides.value,
+    [vehicleId]: type
+  };
+}
 
 async function toggleIgnoreResource() {
   if (!simStore.selectedVehicle) return;
@@ -70,8 +91,12 @@ function lookAtSelected(follow: boolean) {
     twinRef.value?.focusVehicle(null, false);
     return;
   }
+  const targetId = simStore.selectedVehicleId || simStore.vehicles[0]?.id || null;
+  if (!simStore.selectedVehicleId && targetId) {
+    simStore.selectedVehicleId = targetId;
+  }
   following.value = follow;
-  twinRef.value?.focusVehicle(simStore.selectedVehicleId, follow);
+  twinRef.value?.focusVehicle(targetId, follow);
 }
 
 function lookOverview() {
@@ -144,6 +169,8 @@ onMounted(async () => {
         :selected-vehicle-id="simStore.selectedVehicleId"
         :selected-node-id="mapStore.selectedNodeId"
         :selected-path-id="mapStore.selectedPathId"
+        :vehicle-model-types="vehicleModelOverrides"
+        :global-model-type="globalModelType"
         @select-vehicle="onSelectVehicle"
         @select-node="onSelectNode"
         @select-path="onSelectPath"
@@ -179,10 +206,19 @@ onMounted(async () => {
             <span class="truncate">集群数字孪生</span>
             <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
           </div>
-          <div class="mt-1 flex items-center gap-1">
-            <button class="rounded px-2 py-0.5 text-10px" :class="sceneMode === '3d' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'" @click="sceneMode = '3d'">3D</button>
-            <button class="rounded px-2 py-0.5 text-10px" :class="sceneMode === '2d' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'" @click="sceneMode = '2d'">2D</button>
-            <span class="text-10px text-emerald-600 dark:text-emerald-400">协作 AMR · 10Hz</span>
+          <div class="mt-1 flex items-center gap-1.5">
+            <button class="rounded px-2 py-0.5 text-10px font-bold" :class="sceneMode === '3d' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'" @click="sceneMode = '3d'">3D</button>
+            <button class="rounded px-2 py-0.5 text-10px font-bold" :class="sceneMode === '2d' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'" @click="sceneMode = '2d'">2D</button>
+            <span class="text-slate-300 dark:text-slate-700">|</span>
+            <select
+              v-model="globalModelType"
+              class="rounded bg-slate-100 dark:bg-slate-800 text-10px px-1 py-0.5 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer focus:outline-none font-sans"
+              title="3D机型外观显示模式"
+            >
+              <option value="auto">外观：智能匹配车型</option>
+              <option value="collaborative">外观：全协作复合</option>
+              <option value="lifter">外观：全潜伏顶升</option>
+            </select>
           </div>
         </div>
       </div>
@@ -261,9 +297,29 @@ onMounted(async () => {
     <div class="pointer-events-none absolute bottom-3 left-3 right-3 z-10 flex flex-col gap-2">
       <div class="pointer-events-auto flex flex-wrap items-center justify-between gap-2">
         <div class="flex gap-1 rounded-xl border border-slate-200/80 bg-white/90 p-1 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-[#11151f]/90">
-          <button class="rounded-lg px-2.5 py-1 text-11px" :class="following ? 'bg-cyan-500 text-slate-950' : 'text-slate-500'" :disabled="!simStore.selectedVehicleId" title="跟着这辆车。再点一次，或按住右键拖动，就放开" @click="lookAtSelected(true)">{{ following ? '跟随中' : '跟随' }}</button>
-          <button class="rounded-lg px-2.5 py-1 text-11px text-slate-500" :disabled="!simStore.selectedVehicleId" @click="lookAtSelected(false)">聚焦</button>
-          <button class="rounded-lg px-2.5 py-1 text-11px text-slate-500" @click="lookOverview">全景</button>
+          <button
+            class="rounded-lg px-2.5 py-1 text-11px font-bold transition-all"
+            :class="following ? 'bg-cyan-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+            :disabled="!simStore.vehicles.length"
+            title="跟着选中小车。再点一次，或按住右键拖动，就放开"
+            @click="lookAtSelected(true)"
+          >
+            {{ following ? '跟随中' : '跟随' }}
+          </button>
+          <button
+            class="rounded-lg px-2.5 py-1 text-11px font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+            :disabled="!simStore.vehicles.length"
+            title="平滑对焦选中小车"
+            @click="lookAtSelected(false)"
+          >
+            聚焦
+          </button>
+          <button
+            class="rounded-lg px-2.5 py-1 text-11px font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+            @click="lookOverview"
+          >
+            全景
+          </button>
         </div>
         <button
           class="rounded-xl border border-slate-200/80 bg-white/90 px-3 py-1.5 text-11px font-bold text-slate-700 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-[#11151f]/90 dark:text-slate-200"
@@ -299,6 +355,32 @@ onMounted(async () => {
           </button>
         </div>
 
+        <!-- 3D 车型外观选择 -->
+        <div class="rounded-xl bg-slate-50 dark:bg-black/40 p-2 border border-slate-100 dark:border-slate-800/80 space-y-1.5">
+          <div class="flex items-center justify-between text-11px">
+            <span class="text-slate-500 dark:text-slate-400">3D机型外观:</span>
+            <span class="font-bold text-cyan-600 dark:text-cyan-400">
+              {{ getVehicleModelType(simStore.selectedVehicle) === 'collaborative' ? '协作复合机器人' : '潜伏顶升机器人' }}
+            </span>
+          </div>
+          <div class="flex items-center gap-1 rounded-lg bg-slate-200/60 dark:bg-slate-800/60 p-1">
+            <button
+              class="flex-1 rounded-md py-1 text-10px font-bold transition-all flex items-center justify-center gap-1"
+              :class="getVehicleModelType(simStore.selectedVehicle) === 'collaborative' ? 'bg-cyan-500 text-slate-950 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'"
+              @click="setVehicleModelType(simStore.selectedVehicle.id, 'collaborative')"
+            >
+              <span>🤖 协作复合型</span>
+            </button>
+            <button
+              class="flex-1 rounded-md py-1 text-10px font-bold transition-all flex items-center justify-center gap-1"
+              :class="getVehicleModelType(simStore.selectedVehicle) === 'lifter' ? 'bg-cyan-500 text-slate-950 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'"
+              @click="setVehicleModelType(simStore.selectedVehicle.id, 'lifter')"
+            >
+              <span>📦 潜伏顶升型</span>
+            </button>
+          </div>
+        </div>
+
         <div class="space-y-2.5">
           <div class="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 dark:bg-black/40 p-3 border border-slate-100 dark:border-slate-800/80">
             <div>状态: <span class="text-slate-900 dark:text-white font-bold">{{ vehicleStatusLabel(simStore.selectedVehicle.status) }}</span></div>
@@ -312,9 +394,13 @@ onMounted(async () => {
             <div class="col-span-2">航向角: <span class="text-slate-700 dark:text-slate-300">{{ ((simStore.selectedVehicle.pose.theta * 180) / Math.PI).toFixed(1) }}°</span></div>
           </div>
 
-          <div class="rounded-xl border border-slate-100 bg-slate-50 p-3 dark:border-slate-800/80 dark:bg-black/40 space-y-2">
+          <!-- 协作机器人：机械臂动作与 8 储位料架 -->
+          <div
+            v-if="getVehicleModelType(simStore.selectedVehicle) === 'collaborative'"
+            class="rounded-xl border border-slate-100 bg-slate-50 p-3 dark:border-slate-800/80 dark:bg-black/40 space-y-2"
+          >
             <div class="flex justify-between text-11px">
-              <span class="text-slate-500 dark:text-slate-400">机械臂进度</span>
+              <span class="text-slate-500 dark:text-slate-400">机械臂作业进度</span>
               <span class="font-bold text-slate-900 dark:text-white">{{ Math.round((simStore.selectedVehicle.actionProgress || 0) * 100) }}% · 储位 {{ (simStore.selectedVehicle.actionSlotIndex ?? -1) >= 0 ? (simStore.selectedVehicle.actionSlotIndex ?? 0) + 1 : '—' }}</span>
             </div>
             <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
@@ -330,6 +416,37 @@ onMounted(async () => {
               >
                 {{ index + 1 }} {{ slot ? slot : '空' }}
               </div>
+            </div>
+          </div>
+
+          <!-- 顶升机器人：顶升行程与 FOUP 晶圆盒载具 -->
+          <div
+            v-else
+            class="rounded-xl border border-slate-100 bg-slate-50 p-3 dark:border-slate-800/80 dark:bg-black/40 space-y-2"
+          >
+            <div class="flex justify-between text-11px">
+              <span class="text-slate-500 dark:text-slate-400">顶升托盘状态</span>
+              <span class="font-bold text-slate-900 dark:text-white">
+                {{ simStore.selectedVehicle.holdingPayload ? '顶起上升 (70mm)' : '回落待命 (0mm)' }}
+              </span>
+            </div>
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+              <div
+                class="h-full rounded-full bg-cyan-500 transition-all duration-300"
+                :style="{ width: `${simStore.selectedVehicle.holdingPayload ? 100 : 0}%` }"
+              />
+            </div>
+            <div class="flex items-center justify-between text-10px pt-1 text-slate-600 dark:text-slate-300">
+              <div class="flex items-center gap-1">
+                <span>载具类别:</span>
+                <span class="font-bold text-cyan-600 dark:text-cyan-400">SEMI 300mm FOUP</span>
+              </div>
+              <span
+                class="rounded px-1.5 py-0.5 text-9px font-bold"
+                :class="simStore.selectedVehicle.holdingPayload ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400' : 'bg-slate-200 text-slate-500 dark:bg-slate-800'"
+              >
+                {{ simStore.selectedVehicle.holdingPayload ? '晶圆盒载入' : '空载就绪' }}
+              </span>
             </div>
           </div>
 

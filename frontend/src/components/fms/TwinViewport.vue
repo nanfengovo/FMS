@@ -5,9 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { useThemeStore } from '@/store/modules/theme';
 import { visualVehicleStatus } from '@/utils/fms-display';
 import { TwinKit } from './twin/kit';
-import { VehicleView, LOD } from './twin/vehicle-view';
-import { SceneRig, buildLidarWalls } from './twin/environment';
-import { classifyByName, createEquipment, setLamp, type EquipmentInstance, type EquipmentKind } from './twin/equipment';
+import { VehicleView, LOD, resolveVehicleModelType } from './twin/vehicle-view';
 
 const props = defineProps<{
   graph?: Fms.MapGraphDto | null;
@@ -19,6 +17,8 @@ const props = defineProps<{
   selectedVehicleId?: string | null;
   selectedNodeId?: string | null;
   selectedPathId?: string | null;
+  vehicleModelTypes?: Record<string, 'collaborative' | 'lifter'>;
+  globalModelType?: 'auto' | 'collaborative' | 'lifter';
 }>();
 
 const emit = defineEmits<{
@@ -59,9 +59,7 @@ let fill: any = null;
 
 const vehicles = new Map<string, VehicleView>();
 const kit = new TwinKit();
-let sceneRig: SceneRig | null = null;
-let lidarWalls: any = null;
-const equipment = new Map<string, EquipmentInstance>();
+
 const focusPoint = new THREE.Vector3();
 const viewDir = new THREE.Vector3();
 const flightFromPos = new THREE.Vector3();
@@ -300,7 +298,6 @@ function toneColor(tone: string, colors: ReturnType<typeof palette>) {
 
 function applyTheme() {
   const dark = themeStore.darkMode;
-  sceneRig?.setTheme(dark);
   const colors = palette(dark);
   if (scene) {
     scene.background = new THREE.Color(colors.bg);
@@ -311,6 +308,26 @@ function applyTheme() {
       scene.fog.near = far * 0.2;
       scene.fog.far = far;
     }
+  }
+  if (ambient) {
+    ambient.color.setHex(colors.ambient);
+    ambient.intensity = colors.ambientIntensity;
+  }
+  if (hemi) {
+    hemi.color.setHex(colors.hemiSky);
+    hemi.groundColor.setHex(colors.hemiGround);
+    hemi.intensity = colors.hemiIntensity;
+  }
+  if (sun) {
+    sun.color.setHex(colors.sun);
+    sun.intensity = colors.sunIntensity;
+  }
+  if (fill) {
+    fill.color.setHex(colors.fill);
+    fill.intensity = colors.fillIntensity;
+  }
+  if (floor?.material) {
+    floor.material.color.setHex(colors.floor);
   }
   if (floorGrid) {
     const mats = Array.isArray(floorGrid.material) ? floorGrid.material : [floorGrid.material];
@@ -760,7 +777,7 @@ function placeGrid(bounds: Bounds) {
   const spanX = Math.max(8, bounds.maxX - bounds.minX);
   const spanY = Math.max(8, bounds.maxY - bounds.minY);
   const size = Math.max(spanX, spanY) * 1.45;
-  const divisions = Math.min(64, Math.max(8, Math.round(size / 4)));
+  const divisions = Math.min(128, Math.max(16, Math.round(size / 2)));
   const colors = palette(themeStore.darkMode);
   floorGrid = new THREE.GridHelper(size, divisions, colors.gridMajor, colors.gridMinor);
   floorGrid.position.set((bounds.minX + bounds.maxX) / 2, 0.004, (bounds.minY + bounds.maxY) / 2);
@@ -771,9 +788,9 @@ function placeGrid(bounds: Bounds) {
   });
   scene.add(floorGrid);
   if (floor) {
-    floor.scale.set(size, size, 1);
+    const floorSize = Math.max(800, size * 3);
+    floor.scale.set(floorSize, floorSize, 1);
     floor.position.set((bounds.minX + bounds.maxX) / 2, -0.02, (bounds.minY + bounds.maxY) / 2);
-    sceneRig?.resizeFloor(size);
   }
 }
 
@@ -792,9 +809,9 @@ function maybeFrame(bounds: Bounds) {
   const key = `${bounds.minX.toFixed(2)}|${bounds.maxX.toFixed(2)}|${bounds.minY.toFixed(2)}|${bounds.maxY.toFixed(2)}`;
   if (key === framedKey) return;
   framedKey = key;
-  flightToTarget.set(cx, 0, cz);
-  flightToPos.set(cx + span * 0.02, span * 0.42, cz + span * 0.62);
-  beginFlight();
+  orbit.target.set(cx, 0, cz);
+  camera.position.set(cx + span * 0.42, span * 0.48, cz + span * 0.54);
+  orbit.update();
 }
 
 function writeCloudColors() {
@@ -991,65 +1008,8 @@ function buildStatic() {
   }
 
   placeGrid(bounds);
-  placeEquipment(graph);
-  placeLidarWalls();
   maybeFrame(bounds);
   rebuildOverlays();
-}
-
-function placeLidarWalls() {
-  if (lidarWalls && staticRoot) {
-    staticRoot.remove(lidarWalls);
-    lidarWalls.geometry?.dispose?.();
-    lidarWalls.material?.dispose?.();
-    lidarWalls = null;
-  }
-  const cloud = props.pointCloud || [];
-  if (!staticRoot || cloud.length < 80 || !sceneRig) return;
-  lidarWalls = buildLidarWalls(cloud, sceneRig.current);
-  if (lidarWalls) staticRoot.add(lidarWalls);
-}
-
-function placeEquipment(graph: Fms.MapGraphDto) {
-  for (const item of equipment.values()) item.group.removeFromParent();
-  equipment.clear();
-  if (!staticRoot) return;
-  const chargers: Array<{ x: number; z: number }> = [];
-  for (const node of graph.nodes) {
-    const named = classifyByName(node.id, node.name);
-    const eq: EquipmentKind | null = named || (kindOf(node.type) === 'charge' ? 'charger' : null);
-    if (!eq) continue;
-    if (eq === 'charger') {
-      const crowded = chargers.some(item => Math.hypot(item.x - node.x, item.z - node.y) < 4);
-      if (crowded) continue;
-      chargers.push({ x: node.x, z: node.y });
-    }
-    const model = createEquipment(kit, eq);
-    const yaw = ((node.headingDeg || 0) * Math.PI) / 180;
-    model.group.position.set(node.x, 0, node.y);
-    model.group.rotation.y = -yaw;
-    staticRoot.add(model.group);
-    equipment.set(node.id, model);
-  }
-}
-
-function highlightEquipment() {
-  const busy = new Map<string, number>();
-  for (const vehicle of props.vehicles || []) {
-    const nodeId = vehicle.currentNodeId;
-    if (!nodeId || !equipment.has(nodeId)) continue;
-    const phase = String(vehicle.actionPhase || '').toLowerCase();
-    if (phase === 'liftingup' || phase === 'puttingdown') busy.set(nodeId, 1);
-    else if (phase === 'permitwait' || phase === 'checkingrfid') busy.set(nodeId, 0);
-    else if (vehicle.isEstop || vehicle.status === 'Error' || vehicle.status === 'Fault') busy.set(nodeId, 2);
-  }
-  for (const [id, item] of equipment) {
-    const lamp = busy.has(id) ? busy.get(id)! : null;
-    const sig = lamp === null ? 'off' : String(lamp);
-    if (item.group.userData.lampSig === sig) continue;
-    item.group.userData.lampSig = sig;
-    setLamp(kit, item.lamps, lamp);
-  }
 }
 
 function rebuildOverlays() {
@@ -1289,26 +1249,28 @@ function syncVehicles() {
   lastTick = now;
   clockSec += dt;
   const camPos = camera.position;
-  let fullBudget = 6;
-  const ranked = [...(props.vehicles || [])].filter(v => v.pose && Number.isFinite(v.pose.x));
-  ranked.sort((a, b) => {
-    const da = (a.pose.x - camPos.x) ** 2 + (a.pose.y - camPos.z) ** 2;
-    const db = (b.pose.x - camPos.x) ** 2 + (b.pose.y - camPos.z) ** 2;
-    return da - db;
-  });
-  for (const vehicle of ranked) {
+  for (const vehicle of props.vehicles || []) {
+    if (!vehicle.pose || !Number.isFinite(vehicle.pose.x)) continue;
     live.add(vehicle.id);
     let view = vehicles.get(vehicle.id);
+    const resolvedType = resolveVehicleModelType(
+      vehicle,
+      props.globalModelType && props.globalModelType !== 'auto'
+        ? props.globalModelType
+        : props.vehicleModelTypes?.[vehicle.id]
+    );
+
     if (!view) {
-      view = new VehicleView(kit, vehicle);
+      view = new VehicleView(kit, vehicle, resolvedType);
       scene.add(view.root);
       vehicles.set(vehicle.id, view);
+    } else if (view.modelType !== resolvedType) {
+      view.setModelType(resolvedType);
     }
+
     view.update(vehicle);
     const dist = Math.hypot(vehicle.pose.x - camPos.x, vehicle.pose.y - camPos.z);
     const selected = vehicle.id === props.selectedVehicleId;
-    const allowFull = selected || (dist < LOD.full && fullBudget > 0);
-    if (allowFull && dist < LOD.full) fullBudget -= 1;
     view.frame({
       vehicle,
       dt,
@@ -1317,7 +1279,7 @@ function syncVehicles() {
       dark,
       portHeight: 0.95,
       selected,
-      allowFull
+      allowFull: true
     });
   }
   for (const [id, view] of vehicles) {
@@ -1583,12 +1545,6 @@ function stepFollow(dt: number) {
   camera.position.z += dz;
 }
 
-function easeVehicles() {
-  if (sceneRig && orbit && camera) {
-    sceneRig.followTarget(orbit.target, camera.position.distanceTo(orbit.target));
-  }
-}
-
 function applyPixelRatio() {
   if (!renderer || !camera) return;
   const dist = camera.position.distanceTo(orbit?.target || new THREE.Vector3());
@@ -1618,8 +1574,6 @@ function tick() {
   syncVehicles();
   stepFollow(dt);
   syncScreenGizmos();
-  easeVehicles();
-  highlightEquipment();
   applyPixelRatio();
   syncZoneOccupancy();
   syncSelectRing();
@@ -1637,18 +1591,27 @@ onMounted(() => {
   camera.position.set(18, 22, 24);
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
   el.appendChild(renderer.domElement);
   renderer.domElement.style.pointerEvents = 'none';
   renderer.domElement.style.display = 'block';
   orbit = new OrbitControls(camera, el);
   configureOrbit();
-  sceneRig = new SceneRig(scene, renderer, kit, themeStore.darkMode);
-  ambient = sceneRig.ambient;
-  hemi = sceneRig.hemi;
-  sun = sceneRig.sun;
-  fill = sceneRig.fill;
-  floor = sceneRig.createFloor(48);
+  ambient = new THREE.AmbientLight(0xffffff, 0.74);
+  hemi = new THREE.HemisphereLight(0xffffff, 0xd5dee8, 0.36);
+  sun = new THREE.DirectionalLight(0xffffff, 0.7);
+  sun.position.set(28, 64, 22);
+  fill = new THREE.DirectionalLight(0xe7eef6, 0.2);
+  fill.position.set(-26, 34, -16);
+  scene.add(ambient, hemi, sun, fill);
+  floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 })
+  );
+  floor.rotation.x = -Math.PI / 2;
   floor.position.y = -0.02;
+  floor.userData.tone = 'floor';
   scene.add(floor);
   staticRoot = new THREE.Group();
   overlayRoot = new THREE.Group();
@@ -1732,7 +1695,6 @@ onBeforeUnmount(() => {
   if (overlayRoot) clearGroup(overlayRoot);
   for (const view of vehicles.values()) view.dispose();
   vehicles.clear();
-  sceneRig?.dispose();
   kit.dispose();
   for (const slot of labelSlots) slot.sprite.material?.dispose?.();
   for (const item of labelTextures.values()) item.tex.dispose();

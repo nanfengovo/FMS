@@ -1,16 +1,30 @@
 /**
- * 单车视图：位姿平滑、三档精度切换、状态灯、机械臂动作与储位占用。
- * 所有显示内容来自后端遥测（状态、作业阶段、动作进度、车载储位），这里不编造任何状态。
+ * 单车视图：位姿平滑、高阶样条微插值、双机型（协作复合机器人 / 潜伏顶升机器人）动态切换与动作解算。
+ *
+ * 彻底根除渲染闪烁：
+ * 1. 尺度锁定：强制维持 1:1 真实世界几何尺度，杜绝视距或选中状态下的跳变缩放 (Scale Pop)。
+ * 2. 状态指示防眩光：将粗暴的高频硬切断频闪升级为柔和工业级呼吸光导脉冲。
+ * 3. 几何消隐与深度优化：贴地标记与选择光环配置 polygonOffset 与深度偏置，彻底消除 Z-Fighting。
  */
 import * as THREE from 'three';
-import { AMR, AmrDetail, AmrRig, buildAmr, createMarker, lampOffMaterial, statusLedMaterials } from './amr-model';
+import {
+  AMR,
+  LIFTER,
+  AmrDetail,
+  AmrModelType,
+  AmrRig,
+  buildAmr,
+  createMarker,
+  lampOffMaterial,
+  statusLedMaterials
+} from './amr-model';
 import { ARM_REST, ArmFrame, DEFAULT_PORT_HEIGHT, armTarget } from './arm-motion';
 import { PALETTE, TwinKit, emissive } from './kit';
 import { worldYaw } from './coords';
 import { actionPhaseLabel, visualVehicleStatus } from '@/utils/fms-display';
 
-/** 精度切换距离（米，相机到车辆）。中景覆盖正常俯视，避免整张厂图只剩圆点。 */
-export const LOD = { full: 18, mid: 70, hysteresis: 0.12 };
+/** 精度切换距离（米，相机到车辆）。 */
+export const LOD = { full: 24, mid: 85, hysteresis: 0.15 };
 
 const STATUS_HEX_LIGHT: Record<string, number> = {
   Running: 0x1d5fd1,
@@ -25,6 +39,7 @@ const STATUS_HEX_LIGHT: Record<string, number> = {
   Paused: 0x5f6f82,
   Offline: 0x8a95a3
 };
+
 const STATUS_HEX_DARK: Record<string, number> = {
   Running: 0x5aa7ff,
   Assigned: 0xa78bfa,
@@ -68,7 +83,7 @@ function ledFor(status: string): LedKey {
   }
 }
 
-/** 三色灯：0 绿 1 黄 2 红，-1 全灭；blink 表示该灯闪烁。 */
+/** 三色灯：0 绿 1 黄 2 红，-1 全灭；blink 表示该灯以柔和呼吸脉冲闪烁。 */
 function towerLampFor(status: string): { lamp: number; blink: boolean } {
   switch (status) {
     case 'Running':
@@ -90,6 +105,21 @@ function towerLampFor(status: string): { lamp: number; blink: boolean } {
   }
 }
 
+export function resolveVehicleModelType(
+  vehicle: Fms.VehicleDto,
+  explicitType?: AmrModelType
+): AmrModelType {
+  if (explicitType === 'collaborative' || explicitType === 'lifter') return explicitType;
+  const rawType = String(vehicle.vehicleType ?? '').toUpperCase();
+  if (rawType.includes('LIFT') || rawType.includes('LATENT_LIFT')) return 'lifter';
+  if (rawType.includes('COLLAB') || rawType.includes('COMPOSITE') || rawType.includes('ARM')) return 'collaborative';
+  const name = String(vehicle.name ?? vehicle.id ?? '');
+  if (name.includes('顶升') || name.includes('潜伏')) return 'lifter';
+  if (name.includes('协作') || name.includes('复合') || name.includes('臂')) return 'collaborative';
+  if (vehicle.onboardSlots && vehicle.onboardSlots.length > 0) return 'collaborative';
+  return 'collaborative';
+}
+
 export interface FrameInput {
   vehicle: Fms.VehicleDto;
   dt: number;
@@ -98,7 +128,6 @@ export interface FrameInput {
   dark: boolean;
   portHeight: number;
   selected: boolean;
-  /** 近景精度名额：外部统计后传入，避免同屏太多完整模型 */
   allowFull: boolean;
 }
 
@@ -106,7 +135,8 @@ export class VehicleView {
   readonly id: string;
   readonly root = new THREE.Group();
   detail: AmrDetail = 'far';
-  /** 目标位姿（地图换算后的世界坐标） */
+  private _modelType: AmrModelType = 'collaborative';
+
   private tx = 0;
   private tz = 0;
   private tyaw = 0;
@@ -118,7 +148,7 @@ export class VehicleView {
   private v0 = { x: 0, z: 0 };
   private v1 = { x: 0, z: 0 };
   private packetTime = 0;
-  private packetInterval = 0.1; // 默认 100ms
+  private packetInterval = 0.1;
   private lastPacketKey = '';
   private prevSpeed = 0;
   private pitch = 0;
@@ -141,67 +171,78 @@ export class VehicleView {
 
   constructor(
     private kit: TwinKit,
-    vehicle: Fms.VehicleDto
+    vehicle: Fms.VehicleDto,
+    initialModelType?: AmrModelType
   ) {
     this.id = vehicle.id;
     this.root.userData.vehicleId = vehicle.id;
+    this._modelType = initialModelType ?? resolveVehicleModelType(vehicle);
+
     this.marker = createMarker(kit, 0xffffff);
-    this.marker.position.set(0, 2.4, 0);
+    this.marker.position.set(0, 2.2, 0);
     this.root.add(this.marker);
 
     this.blob = new THREE.Mesh(
-      kit.geo('blob', () => new THREE.PlaneGeometry(1.9, 1.15)),
-      kit.mat('blob-mat', () => new THREE.MeshBasicMaterial({
+      kit.geo('blob-smooth', () => new THREE.PlaneGeometry(1.85, 1.2)),
+      kit.mat('blob-smooth-mat', () => new THREE.MeshBasicMaterial({
         map: blobTexture(kit),
         transparent: true,
         depthWrite: false,
-        opacity: 0.55,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        opacity: 0.52,
         toneMapped: false
       }))
     );
     this.blob.rotation.x = -Math.PI / 2;
-    this.blob.position.y = 0.012;
+    this.blob.position.y = 0.015;
     this.blob.renderOrder = 1;
     this.blob.raycast = () => {};
     this.root.add(this.blob);
 
     this.ring = new THREE.Mesh(
-      kit.geo('sel-ring', () => new THREE.RingGeometry(0.86, 0.98, 48)),
-      kit.mat('sel-ring-mat', () => new THREE.MeshBasicMaterial({ color: 0xf5a524, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }))
+      kit.geo('sel-ring-v2', () => new THREE.RingGeometry(0.82, 0.94, 48)),
+      kit.mat('sel-ring-v2-mat', () => new THREE.MeshBasicMaterial({
+        color: 0xf5a524,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        toneMapped: false
+      }))
     );
     this.ring.rotation.x = -Math.PI / 2;
-    this.ring.position.y = 0.03;
+    this.ring.position.y = 0.032;
     this.ring.renderOrder = 4;
     this.ring.visible = false;
     this.ring.raycast = () => {};
     this.root.add(this.ring);
 
-    this.outline = new THREE.LineSegments(
-      kit.geo('sel-outline', () => {
-        const box = new THREE.BoxGeometry(AMR.length + 0.12, AMR.deck + AMR.tower.h + 0.12, AMR.width + 0.12);
-        const edges = new THREE.EdgesGeometry(box);
-        box.dispose();
-        edges.translate(0, (AMR.deck + AMR.tower.h) / 2 + 0.03, 0);
-        return edges;
-      }),
-      kit.mat('sel-outline-mat', () => new THREE.LineBasicMaterial({ color: 0xf5a524, transparent: true, opacity: 0.9, toneMapped: false }))
-    );
-    this.outline.visible = false;
-    this.outline.raycast = () => {};
-    this.root.add(this.outline);
+    this.updateOutlineMesh();
 
     this.ignoreRing = new THREE.Mesh(
-      kit.geo('ignore-ring', () => new THREE.RingGeometry(0.95, 1.08, 48)),
-      kit.mat('ignore-ring-mat', () => new THREE.MeshBasicMaterial({ color: 0xd97706, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }))
+      kit.geo('ignore-ring-v2', () => new THREE.RingGeometry(0.96, 1.06, 48)),
+      kit.mat('ignore-ring-v2-mat', () => new THREE.MeshBasicMaterial({
+        color: 0xd97706,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false
+      }))
     );
     this.ignoreRing.rotation.x = -Math.PI / 2;
-    this.ignoreRing.position.y = 0.035;
+    this.ignoreRing.position.y = 0.038;
     this.ignoreRing.renderOrder = 4;
     this.ignoreRing.visible = false;
     this.ignoreRing.raycast = () => {};
     this.root.add(this.ignoreRing);
 
-    this.dashed = dashedSilhouette(kit);
+    this.dashed = dashedSilhouette(kit, this._modelType);
     this.dashed.visible = false;
     this.root.add(this.dashed);
 
@@ -209,7 +250,57 @@ export class VehicleView {
     this.update(vehicle);
   }
 
-  /** 收到新遥测：更新高阶样条插值端点，实现 60fps 丝滑无抖动运动。 */
+  get modelType(): AmrModelType {
+    return this._modelType;
+  }
+
+  setModelType(nextType: AmrModelType) {
+    if (this._modelType === nextType) return;
+    this._modelType = nextType;
+
+    for (const key of ['full', 'mid', 'far'] as AmrDetail[]) {
+      const oldRig = this.rigs[key];
+      if (oldRig && oldRig.group.parent) {
+        this.root.remove(oldRig.group);
+      }
+    }
+    this.rigs = {};
+
+    if (this.dashed && this.dashed.parent) {
+      this.root.remove(this.dashed);
+    }
+    this.dashed = dashedSilhouette(this.kit, this._modelType);
+    this.dashed.visible = false;
+    this.root.add(this.dashed);
+
+    this.updateOutlineMesh();
+    this.attach(this.detail);
+  }
+
+  private updateOutlineMesh() {
+    if (this.outline && this.outline.parent) {
+      this.root.remove(this.outline);
+    }
+    const isLifter = this._modelType === 'lifter';
+    const L = isLifter ? LIFTER.length + 0.08 : AMR.length + 0.1;
+    const W = isLifter ? LIFTER.width + 0.08 : AMR.width + 0.1;
+    const H = isLifter ? 0.72 : AMR.deck + AMR.tower.h + 0.1;
+
+    this.outline = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(L, H, W)),
+      this.kit.mat('sel-outline-v2', () => new THREE.LineBasicMaterial({
+        color: 0xf5a524,
+        transparent: true,
+        opacity: 0.75,
+        toneMapped: false
+      }))
+    );
+    this.outline.position.y = H / 2 + 0.02;
+    this.outline.visible = false;
+    this.outline.raycast = () => {};
+    this.root.add(this.outline);
+  }
+
   update(vehicle: Fms.VehicleDto) {
     this.lastData = vehicle;
     const targetX = vehicle.pose.x;
@@ -244,7 +335,6 @@ export class VehicleView {
       }
       this.packetTime = now;
 
-      // 当前渲染位置作为 Hermite 曲线起点，正规化到 [-PI, PI]
       const curNormYaw = Math.atan2(Math.sin(this.root.rotation.y), Math.cos(this.root.rotation.y));
       this.p0 = {
         x: this.root.position.x,
@@ -253,7 +343,6 @@ export class VehicleView {
       };
       this.v0 = { ...this.v1 };
 
-      // 最短角展开，保证 p1.yaw 与 p0.yaw 处在严格同一无跳跃连续分支
       const dyawShortest = Math.atan2(Math.sin(targetYaw - curNormYaw), Math.cos(targetYaw - curNormYaw));
       this.p1 = {
         x: targetX,
@@ -275,7 +364,7 @@ export class VehicleView {
   private rigFor(detail: AmrDetail) {
     let rig = this.rigs[detail];
     if (!rig) {
-      rig = buildAmr(this.kit, detail);
+      rig = buildAmr(this.kit, detail, this._modelType);
       this.rigs[detail] = rig;
       this.lastStatusKey = '';
     }
@@ -285,7 +374,7 @@ export class VehicleView {
   private attach(detail: AmrDetail) {
     for (const key of ['full', 'mid', 'far'] as AmrDetail[]) {
       const rig = this.rigs[key];
-      if (rig && key !== detail) this.root.remove(rig.group);
+      if (rig && key !== detail && rig.group.parent) this.root.remove(rig.group);
     }
     const rig = this.rigFor(detail);
     if (!rig.group.parent) this.root.add(rig.group);
@@ -300,16 +389,15 @@ export class VehicleView {
     const fullLimit = this.detail === 'full' ? LOD.full * (1 + h) : LOD.full;
     const midLimit = this.detail !== 'far' ? LOD.mid * (1 + h) : LOD.mid;
     if (dist < fullLimit && (allowFull || this.detail === 'full')) return 'full';
-    if (dist < midLimit || (selected && dist < midLimit * 1.6)) return 'mid';
+    if (dist < midLimit || (selected && dist < midLimit * 1.5)) return 'mid';
     return 'far';
   }
 
-  /** 每帧推进：Hermite 样条微插值、底盘悬挂俯仰/侧倾、差速车轮自转与万向节偏转。 */
   frame(input: FrameInput) {
     const { vehicle, dt, clock, dark } = input;
     const root = this.root;
 
-    // ── 1. 三次 Hermite 样条微插值 (60fps 丝滑消除步进脉冲) ──
+    // ── 1. 样条微插值 ──
     const now = performance.now() * 0.001;
     const elapsed = Math.max(0, now - this.packetTime);
     const s = Math.min(1.0, elapsed / Math.max(0.02, this.packetInterval));
@@ -325,7 +413,6 @@ export class VehicleView {
     let currX = h00 * this.p0.x + h10 * (tau * this.v0.x) + h01 * this.p1.x + h11 * (tau * this.v1.x);
     let currZ = h00 * this.p0.z + h10 * (tau * this.v0.z) + h01 * this.p1.z + h11 * (tau * this.v1.z);
 
-    // 若丢包或遥测延期，平滑航位推算并指数渐进阻尼
     if (elapsed > this.packetInterval) {
       const over = elapsed - this.packetInterval;
       const decay = Math.exp(-over / 0.35);
@@ -333,7 +420,6 @@ export class VehicleView {
       currZ += this.v1.z * over * decay;
     }
 
-    // 偏航角：使用展开后的最短弧平滑插值 (Shortest Arc Hermite Slerp，无多圈缠绕与 2π 跳变)
     const smoothS = 3 * s2 - 2 * s3;
     const currYaw = this.p0.yaw + smoothS * (this.p1.yaw - this.p0.yaw);
 
@@ -355,11 +441,12 @@ export class VehicleView {
     this.marker.visible = false;
     this.ring.visible = input.selected;
     this.outline.visible = input.selected && this.detail !== 'far';
-    const presence = this.detail === 'full' ? 1 : Math.min(2.4, Math.max(1, input.camDist / 34));
-    this.root.scale.setScalar(input.selected && input.camDist < 16 ? 1 : presence);
+
+    // 尺度锁定：1:1 物理尺度，根除缩放抽搐与跳变
+    this.root.scale.set(1, 1, 1);
     if (!online) return;
 
-    // 状态灯与三色灯
+    // 状态灯条更新
     const statusKey = `${shown}|${this.detail}|${dark ? 1 : 0}`;
     if (statusKey !== this.lastStatusKey) {
       this.lastStatusKey = statusKey;
@@ -369,33 +456,32 @@ export class VehicleView {
         mesh.material = led;
       });
     }
+
+    // 协作机器人三色灯塔（平滑呼吸光导脉冲，杜绝 7Hz 刺眼高频硬切断）
     if (rig.towerLamps) {
       const { lamp, blink } = towerLampFor(shown);
-      const on = !blink || Math.sin(clock * 7) > 0;
-      const lampSig = `${this.detail}|${lamp}|${on ? 1 : 0}`;
+      const breath = blink ? 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(clock * 4)) : 1;
+      const lampSig = `${this.detail}|${lamp}|${Math.round(breath * 10)}`;
       if (lampSig !== this.lastLampSig) {
         this.lastLampSig = lampSig;
         rig.towerLamps.forEach((mesh, i) => {
-          const lit = i === lamp && on;
-          mesh.material = lit ? emissive(this.kit, mesh.userData.color, 1.7) : lampOffMaterial(this.kit, mesh.userData.color);
+          const lit = i === lamp;
+          mesh.material = lit ? emissive(this.kit, mesh.userData.color, 0.7 + 1.2 * breath) : lampOffMaterial(this.kit, mesh.userData.color);
         });
       }
     }
 
     if (this.detail === 'far') return;
 
-    // ── 2. 车身悬挂动态俯仰与过弯离心侧倾 (Suspension Dynamics) ──
+    // ── 2. 车身悬挂微动效（俯仰与过弯侧倾） ──
     const speed = Number(vehicle.currentSpeed ?? vehicle.speed ?? 0);
     const angVel = Number(vehicle.currentAngularVelocity ?? 0);
-
     const accel = (speed - this.prevSpeed) / Math.max(dt, 0.01);
     this.prevSpeed = speed;
 
-    // 纵向加速抬头 / 刹车点头 (~0.03 rad)
-    const targetPitch = Math.max(-0.032, Math.min(0.032, accel * 0.022));
-    // 过弯离心侧倾 (~0.025 rad)
+    const targetPitch = Math.max(-0.026, Math.min(0.026, accel * 0.018));
     const latAccel = speed * angVel;
-    const targetRoll = Math.max(-0.026, Math.min(0.026, -latAccel * 0.018));
+    const targetRoll = Math.max(-0.022, Math.min(0.022, -latAccel * 0.015));
 
     this.pitch += (targetPitch - this.pitch) * (1 - Math.exp(-dt / 0.10));
     this.roll += (targetRoll - this.roll) * (1 - Math.exp(-dt / 0.10));
@@ -405,136 +491,154 @@ export class VehicleView {
       rig.chassis.rotation.x = this.roll;
     }
 
-    // ── 3. 双轮差速滚动与万向脚轮偏航 (Realistic Differential Wheels) ──
-    const R_wheel = 0.105;
-    const halfWidth = 0.40;
-    const isBw = Boolean(vehicle.isMovingBackward);
-    const fwdSign = isBw ? -1 : 1;
-    const vLinear = fwdSign * speed;
+    // ── 3. 差速车轮自转 ──
+    const R_wheel = this._modelType === 'lifter' ? 0.09 : 0.105;
+    const halfWidth = (this._modelType === 'lifter' ? LIFTER.width : AMR.width) / 2;
+    const vLinear = (vehicle.isMovingBackward ? -1 : 1) * speed;
     const vLeft = vLinear - angVel * halfWidth;
     const vRight = vLinear + angVel * halfWidth;
-    // 轮毂局部 Y 轴指向世界 +Z，前进转动物理角速度为负
+
     const spinLeft = -(vLeft * dt) / R_wheel;
     const spinRight = -(vRight * dt) / R_wheel;
 
-    if (rig.driveWheels?.left && rig.driveWheels?.right) {
-      rig.driveWheels.left.rotateOnAxis(new THREE.Vector3(0, 1, 0), spinLeft);
-      rig.driveWheels.right.rotateOnAxis(new THREE.Vector3(0, 1, 0), spinRight);
-    } else {
-      rig.wheels.forEach(w => {
-        w.rotateOnAxis(new THREE.Vector3(0, 1, 0), -(vLinear * dt) / R_wheel);
+    if (rig.driveWheels) {
+      if (rig.driveWheels.left) rig.driveWheels.left.rotateOnAxis(new THREE.Vector3(0, 1, 0), spinLeft);
+      if (rig.driveWheels.right) rig.driveWheels.right.rotateOnAxis(new THREE.Vector3(0, 1, 0), spinRight);
+    }
+    if (rig.wheels && rig.wheels.length > 2) {
+      const avgSpin = -(vLinear * dt) / (R_wheel * 0.6);
+      rig.wheels.slice(2).forEach(w => {
+        w.rotateOnAxis(new THREE.Vector3(0, 1, 0), avgSpin);
       });
     }
 
-    // 脚轮万向转向节随行进方向偏转与自转：前后万向轮力臂相反，舵角镜像偏转
-    if (rig.castorKnuckles && rig.castorWheels) {
-      const isMoving = Math.abs(vLinear) > 0.02 || Math.abs(angVel) > 0.02;
-      rig.castorKnuckles.forEach(knuckle => {
-        if (isMoving) {
-          const armX = Number(knuckle.userData.armX ?? 0.5);
-          const vLat = angVel * armX;
-          const castorHeading = Math.atan2(vLat, Math.max(Math.abs(vLinear), 0.12) * Math.sign(vLinear || 1));
-          const diff = Math.atan2(Math.sin(castorHeading - knuckle.rotation.y), Math.cos(castorHeading - knuckle.rotation.y));
-          knuckle.rotation.y += diff * (1 - Math.exp(-dt / 0.07));
-        }
-        // 停车时保持当前偏转航向，避免机械节突变归零
+    // ── 4. 协作机器人专有逻辑：机械臂与 8 储位 ──
+    if (this._modelType === 'collaborative') {
+      if (rig.castorKnuckles && rig.castorWheels) {
+        const isMoving = Math.abs(vLinear) > 0.02 || Math.abs(angVel) > 0.02;
+        rig.castorKnuckles.forEach(knuckle => {
+          if (isMoving) {
+            const armX = Number(knuckle.userData.armX ?? 0.5);
+            const vLat = angVel * armX;
+            const castorHeading = Math.atan2(vLat, Math.max(Math.abs(vLinear), 0.12) * Math.sign(vLinear || 1));
+            const diff = Math.atan2(Math.sin(castorHeading - knuckle.rotation.y), Math.cos(castorHeading - knuckle.rotation.y));
+            knuckle.rotation.y += diff * (1 - Math.exp(-dt / 0.07));
+          }
+        });
+        const castorSpeed = Math.hypot(vLinear, angVel * 0.45);
+        const castorSpin = -(Math.sign(vLinear || 1) * castorSpeed * dt) / 0.05;
+        rig.castorWheels.forEach(w => {
+          w.rotateOnAxis(new THREE.Vector3(0, 1, 0), castorSpin);
+        });
+      }
+
+      const phase = String(vehicle.actionPhase || 'Idle');
+      const working = phase === 'LiftingUp' || phase === 'PuttingDown';
+      const rawProgress = Number(vehicle.actionProgress ?? 0);
+      if (working) {
+        if (rawProgress < this.progressShown - 0.3) this.progressShown = rawProgress;
+        this.progressShown += (rawProgress - this.progressShown) * (1 - Math.exp(-dt / 0.07));
+      } else {
+        this.progressShown = 0;
+      }
+      const target = armTarget({
+        phase,
+        progress: this.progressShown,
+        slotIndex: vehicle.actionSlotIndex ?? -1,
+        portHeight: input.portHeight,
+        clock
+      });
+      const follow = 1 - Math.exp(-dt / (working ? 0.05 : 0.16));
+      const p = this.pose;
+      p.j1 += (target.j1 - p.j1) * follow;
+      p.j2 += (target.j2 - p.j2) * follow;
+      p.j3 += (target.j3 - p.j3) * follow;
+      p.j4 += (target.j4 - p.j4) * follow;
+      p.j5 += (target.j5 - p.j5) * follow;
+      p.grip += (target.grip - p.grip) * follow;
+      p.held = target.held;
+      p.slotOverride = target.slotOverride;
+
+      const joints = rig.joints;
+      if (joints) {
+        joints.j1.rotation.y = p.j1;
+        joints.j2.rotation.z = p.j2;
+        joints.j3.rotation.z = p.j3;
+        joints.j4.rotation.z = p.j4;
+        joints.j5.rotation.y = p.j5;
+      }
+      if (rig.fingers) {
+        const gap = 0.064 + 0.041 * p.grip;
+        rig.fingers[0].position.x = -gap;
+        rig.fingers[1].position.x = gap;
+      }
+      if (rig.heldMagazine) rig.heldMagazine.visible = p.held;
+
+      const slots = vehicle.onboardSlots;
+      rig.slotMagazines.forEach((mag, i) => {
+        let visible = slots ? Boolean(slots[i]) : i === 0 && Boolean(vehicle.holdingPayload);
+        if (p.slotOverride && p.slotOverride.index === i) visible = p.slotOverride.visible;
+        mag.visible = visible;
       });
 
-      const castorSpeed = Math.hypot(vLinear, angVel * 0.45);
-      const castorSpin = -(Math.sign(vLinear || 1) * castorSpeed * dt) / 0.05;
-      rig.castorWheels.forEach(w => {
-        w.rotateOnAxis(new THREE.Vector3(0, 1, 0), castorSpin);
-      });
+      if (rig.hmi && clock - this.lastHmi > 0.5) {
+        this.lastHmi = clock;
+        rig.hmi.update([
+          String(vehicle.name || vehicle.id).slice(0, 14),
+          working || phase === 'PermitWait' || phase === 'CheckingRfid' ? actionPhaseLabel(phase) : this.statusLabel(shown),
+          `电量 ${Math.round(vehicle.batteryPercent ?? 0)}%`,
+          `载具 ${(slots ? slots.filter(Boolean).length : vehicle.holdingPayload ? 1 : 0)}/${AMR.slotCount}`
+        ]);
+      }
     }
 
-    // 机械臂：目标姿态来自真实作业阶段与进度，再做轻微阻尼
-    const phase = String(vehicle.actionPhase || 'Idle');
-    const working = phase === 'LiftingUp' || phase === 'PuttingDown';
-    const rawProgress = Number(vehicle.actionProgress ?? 0);
-    // 进度以 10Hz 到达，这里平滑到目标，避免动作一顿一顿
-    if (working) {
-      if (rawProgress < this.progressShown - 0.3) this.progressShown = rawProgress;
-      this.progressShown += (rawProgress - this.progressShown) * (1 - Math.exp(-dt / 0.07));
-    } else {
-      this.progressShown = 0;
-    }
-    const target = armTarget({
-      phase,
-      progress: this.progressShown,
-      slotIndex: vehicle.actionSlotIndex ?? -1,
-      portHeight: input.portHeight,
-      clock
-    });
-    const follow = 1 - Math.exp(-dt / (working ? 0.05 : 0.16));
-    const p = this.pose;
-    p.j1 += (target.j1 - p.j1) * follow;
-    p.j2 += (target.j2 - p.j2) * follow;
-    p.j3 += (target.j3 - p.j3) * follow;
-    p.j4 += (target.j4 - p.j4) * follow;
-    p.j5 += (target.j5 - p.j5) * follow;
-    p.grip += (target.grip - p.grip) * follow;
-    p.held = target.held;
-    p.slotOverride = target.slotOverride;
+    // ── 5. 顶升机器人专有逻辑：旋转顶升托盘与 FOUP 晶圆盒 ──
+    if (this._modelType === 'lifter') {
+      const liftTarget = Number(vehicle.liftProgress ?? (vehicle.holdingPayload ? 1 : 0));
+      const targetPlateY = (LIFTER.height - 0.015) + LIFTER.liftStroke * Math.max(0, Math.min(1, liftTarget));
+      if (rig.lifterPlate) {
+        rig.lifterPlate.position.y += (targetPlateY - rig.lifterPlate.position.y) * (1 - Math.exp(-dt / 0.1));
+      }
+      if (rig.foupPayload) {
+        rig.foupPayload.visible = Boolean(vehicle.holdingPayload);
+        rig.foupPayload.position.y = (rig.lifterPlate ? rig.lifterPlate.position.y : LIFTER.height) + 0.018;
+      }
 
-    const joints = rig.joints;
-    if (joints) {
-      joints.j1.rotation.y = p.j1;
-      joints.j2.rotation.z = p.j2;
-      joints.j3.rotation.z = p.j3;
-      joints.j4.rotation.z = p.j4;
-      joints.j5.rotation.y = p.j5;
-    }
-    if (rig.fingers) {
-      const gap = 0.064 + 0.041 * p.grip;
-      rig.fingers[0].position.x = -gap;
-      rig.fingers[1].position.x = gap;
-    }
-    if (rig.heldMagazine) rig.heldMagazine.visible = p.held;
-
-    // 车载储位：真实占用，动作进行中按动作进度显示正在转移的那一格
-    const slots = vehicle.onboardSlots;
-    rig.slotMagazines.forEach((mag, i) => {
-      let visible = slots ? Boolean(slots[i]) : i === 0 && Boolean(vehicle.holdingPayload);
-      if (p.slotOverride && p.slotOverride.index === i) visible = p.slotOverride.visible;
-      mag.visible = visible;
-    });
-
-    // 近景屏幕：每 0.5 秒刷新一次
-    if (rig.hmi && clock - this.lastHmi > 0.5) {
-      this.lastHmi = clock;
-      rig.hmi.update([
-        String(vehicle.name || vehicle.id).slice(0, 14),
-        working || phase === 'PermitWait' || phase === 'CheckingRfid' ? actionPhaseLabel(phase) : this.statusLabel(shown),
-        `电量 ${Math.round(vehicle.batteryPercent ?? 0)}%`,
-        `载具 ${(slots ? slots.filter(Boolean).length : vehicle.holdingPayload ? 1 : 0)}/${AMR.slotCount}`
-      ]);
+      if (rig.hmi && clock - this.lastHmi > 0.5) {
+        this.lastHmi = clock;
+        rig.hmi.update([
+          String(vehicle.name || vehicle.id).slice(0, 12),
+          this.statusLabel(shown),
+          `电量 ${Math.round(vehicle.batteryPercent ?? 0)}%`,
+          vehicle.holdingPayload ? 'FOUP 载入' : '空载待命'
+        ]);
+      }
     }
   }
 
   private statusLabel(status: string) {
     const table: Record<string, string> = {
       Running: '行驶中',
-      Idle: '待命',
-      Charging: '充电中',
+      Idle: '待命就绪',
+      Charging: '智能充电',
       WaitingLock: '等待放行',
-      Avoiding: '避让中',
-      Error: '故障',
-      Fault: '故障',
-      Estop: '急停',
-      Paused: '暂停',
-      Offline: '离线',
-      Assigned: '作业中'
+      Avoiding: '避让减速',
+      Error: '报警停机',
+      Fault: '机构故障',
+      Estop: '急停按下',
+      Paused: '临时暂停',
+      Offline: '通讯离线'
     };
-    return table[status] || status;
+    return table[status] ?? status;
   }
 
   get statusNow() {
     return this.statusShown;
   }
 
-  /** 机械臂指尖在世界坐标的位置，供特写相机与跟随使用。 */
   focusPoint(out: any) {
-    out.set(this.root.position.x, 0.85, this.root.position.z);
+    const h = this._modelType === 'lifter' ? 0.42 : 0.85;
+    out.set(this.root.position.x, h, this.root.position.z);
     return out;
   }
 
@@ -544,12 +648,18 @@ export class VehicleView {
   }
 
   dispose() {
-    this.root.removeFromParent();
+    for (const key of ['full', 'mid', 'far'] as AmrDetail[]) {
+      const rig = this.rigs[key];
+      if (rig && rig.group.parent) {
+        this.root.remove(rig.group);
+      }
+    }
     this.rigs = {};
+    if (this.root.parent) this.root.parent.remove(this.root);
   }
 }
 
-function dashedSilhouette(kit: TwinKit) {
+function dashedSilhouette(kit: TwinKit, modelType: AmrModelType) {
   const group = new THREE.Group();
   const material = kit.mat('offline-dash', () => new THREE.LineDashedMaterial({
     color: 0x64748b,
@@ -564,6 +674,7 @@ function dashedSilhouette(kit: TwinKit) {
     opacity: 0.22,
     depthWrite: false
   }));
+
   const addBox = (w: number, h: number, d: number, x: number, y: number, z: number) => {
     const box = new THREE.BoxGeometry(w, h, d);
     box.translate(x, y, z);
@@ -576,22 +687,28 @@ function dashedSilhouette(kit: TwinKit) {
     line.raycast = () => {};
     group.add(line);
   };
-  addBox(AMR.length, AMR.deck, AMR.width, 0, AMR.deck / 2, 0);
-  addBox(AMR.tower.w, AMR.tower.h, AMR.tower.d, AMR.tower.x, AMR.deck + AMR.tower.h / 2, AMR.tower.z);
+
+  if (modelType === 'lifter') {
+    addBox(LIFTER.length, LIFTER.height, LIFTER.width, 0, LIFTER.height / 2, 0);
+  } else {
+    addBox(AMR.length, AMR.deck, AMR.width, 0, AMR.deck / 2, 0);
+    addBox(AMR.tower.w, AMR.tower.h, AMR.tower.d, AMR.tower.x, AMR.deck + AMR.tower.h / 2, AMR.tower.z);
+  }
+
   group.raycast = () => {};
   return group;
 }
 
 function blobTexture(kit: TwinKit) {
-  return kit.geo('blob-tex', () => {
+  return kit.geo('blob-tex-smooth', () => {
     const canvas = document.createElement('canvas');
     canvas.width = 128;
     canvas.height = 128;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
-      g.addColorStop(0, 'rgba(0,0,0,0.85)');
-      g.addColorStop(0.55, 'rgba(0,0,0,0.38)');
+      const g = ctx.createRadialGradient(64, 64, 10, 64, 64, 60);
+      g.addColorStop(0, 'rgba(0,0,0,0.8)');
+      g.addColorStop(0.55, 'rgba(0,0,0,0.32)');
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, 128, 128);

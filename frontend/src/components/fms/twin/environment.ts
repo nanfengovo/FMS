@@ -134,7 +134,7 @@ export class SceneRig {
     scene.add(this.ambient, this.hemi, this.sun, this.sun.target, this.fill);
 
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = this.theme.exposure;
     renderer.outputColorSpace = THREE.SRGBColorSpace;

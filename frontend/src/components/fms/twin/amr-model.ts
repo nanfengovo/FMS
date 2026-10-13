@@ -1,16 +1,15 @@
 /**
- * WB 上下料协作 AMR（工业 / AMR AMR + CollaborativeArm）的程序化模型。
+ * 工业洁净室 AMR 3D 程序化模型库。
  *
- * 尺寸取自方案 PDF p16-p23：车体 1250 x 600 x 720 mm（至台面），旋转料架 504 x 336 x 约 1200 mm，
- * 车载 8 个储位（4 层 x 2 位），CollaborativeArm 协作臂（臂展 1300 mm），末端电爪带视觉与扫码。
+ * 支持两类半导体工厂核心机型，根据车型定义及业务场景动态加载：
+ * 1. 协作机器人 (Collaborative Composite AMR):
+ *    - 原型：工业 / AMR AMR 协作复合移动机器人 + CollaborativeArm 6轴协作臂
+ *    - 配备：8 储位旋转料架、6 轴协作机械臂、晶圆弹匣夹爪、三色状态指示灯塔、车载 HMI
+ * 2. 顶升机器人 (Latent Lifter AMR):
+ *    - 原型：半导体洁净室低重心潜伏顶升机器人 (1180 x 740 x 280 mm)
+ *    - 配备：双向激光雷达视窗、旋转顶升托盘、SEMI 300mm FOUP 晶圆载具、环绕呼吸灯条、尾部 HMI
  *
- * 局部坐标：原点在车体地面中心，+X 为行驶方向，+Y 向上，-Z 为车辆左侧。
- * 料架开口朝 +X（朝向机械臂），因此取放时机械臂只需在一个平面内伸缩。
- *
- * 三档精度共用同一套关节层级，所以同一个动作控制器可以驱动任意一档：
- *  - full：近景，完整细节，静态零件按材质合并后绘制
- *  - mid ：中景，单网格车体 + 简化机械臂
- *  - far ：远景，单网格剪影 + 状态标记
+ * 局部坐标系规范：原点在底盘地面投影中心，+X 为行驶前方，+Y 为垂直向上，-Z 为车辆左侧。
  */
 import * as THREE from 'three';
 import {
@@ -30,26 +29,34 @@ import {
 } from './kit';
 
 export type AmrDetail = 'full' | 'mid' | 'far';
+export type AmrModelType = 'collaborative' | 'lifter';
 
-/** 车体与机械臂几何常量，动作解算也用它们。 */
+/** 协作复合移动机器人几何常量 */
 export const AMR = {
   length: 1.25,
   width: 0.59,
   deck: 0.72,
   armRoot: { x: 0.3, z: -0.12 },
-  /** j1 轴在台面上的高度，以及 j2（肩关节）相对 j1 的偏置 */
   j1Height: 0.13,
   j2Height: 0.2,
   j2Lateral: 0.09,
-  /** 大臂 j2->j3、小臂 j3->j4、手腕与末端 j4->指尖 */
   L1: 0.64,
   L2: 0.59,
   L3: 0.47,
-  /** 肩关节枢轴到末端平面的横向偏置：0.09 - 0.11 + 0.09 */
   lateralOffset: 0.07,
   tower: { x: -0.32, z: 0.04, w: 0.5, d: 0.34, h: 1.2, bayDepth: 0.24 },
   slotCount: 8,
   slotLevels: 4
+} as const;
+
+/** 潜伏顶升机器人几何常量 */
+export const LIFTER = {
+  length: 1.18,
+  width: 0.74,
+  height: 0.28,
+  deck: 0.28,
+  plateRadius: 0.26,
+  liftStroke: 0.065
 } as const;
 
 /** 储位在料架局部坐标中的位置（料架开口朝 +X）。level 0 在最下层。 */
@@ -66,26 +73,31 @@ export function slotLocal(index: number) {
 }
 
 export interface AmrRig {
+  modelType: AmrModelType;
   detail: AmrDetail;
   group: any;
   chassis?: any;
   driveWheels?: { left: any; right: any };
   castorKnuckles?: any[];
   castorWheels?: any[];
-  /** 机械臂：j1 偏航，j2/j3/j4 俯仰，j5 末端滚转 */
+  // 协作机器人专用：
   joints: { j1: any; j2: any; j3: any; j4: any; j5: any } | null;
   fingers: [any, any] | null;
   tower: any | null;
   slotMagazines: any[];
   heldMagazine: any | null;
+  towerLamps: any[] | null;
+  // 顶升机器人专用：
+  lifterPlate?: any | null;
+  foupPayload?: any | null;
+  // 通用构件：
   wheels: any[];
   statusLeds: any[];
-  towerLamps: any[] | null;
   marker: any | null;
   hmi: { update: (lines: string[]) => void } | null;
 }
 
-/* ------------------------------------------------------------------ shared parts */
+/* ================================================================== 1. 协作机器人专有构件 */
 
 function magazineGeometry(kit: TwinKit) {
   return kit.geo('mgz', () => {
@@ -112,90 +124,88 @@ function ledMaterial(kit: TwinKit, color: number) {
   return emissive(kit, color, 1.5);
 }
 
-/** 状态灯色：车体 LED 与三色灯共用。 */
 export function statusLedMaterials(kit: TwinKit) {
   return {
     cyan: ledMaterial(kit, PALETTE.ledCyan),
     blue: ledMaterial(kit, 0x3b82f6),
     amber: ledMaterial(kit, 0xf59e0b),
     red: ledMaterial(kit, 0xef4444),
-    violet: ledMaterial(kit, 0xa78bfa),
-    green: ledMaterial(kit, 0x22c55e),
-    grey: kit.mat('led-grey', () => new THREE.MeshStandardMaterial({ color: 0x6b7480, roughness: 0.6 }))
+    violet: ledMaterial(kit, 0x8b5cf6),
+    green: ledMaterial(kit, 0x10b981),
+    grey: ledMaterial(kit, 0x64748b)
   };
 }
 
 export function lampOffMaterial(kit: TwinKit, color: number) {
   return kit.mat(`lamp-off:${color}`, () => new THREE.MeshStandardMaterial({
     color,
-    emissive: new THREE.Color(color),
-    emissiveIntensity: 0.06,
-    transparent: true,
-    opacity: 0.88,
-    roughness: 0.4
+    roughness: 0.6,
+    metalness: 0.1,
+    opacity: 0.35,
+    transparent: true
   }));
 }
 
-function createJoint(kit: TwinKit, radius: number, length: number, name: string, detail: AmrDetail = 'full') {
+function createJoint(kit: TwinKit, radius: number, length: number, name: string, detail: AmrDetail) {
   const group = new THREE.Group();
   group.name = name;
-  addMesh(group, kit.cylinder(radius, radius, length, detail === 'full' ? 40 : 16), cobotShell(kit), { rotation: [Math.PI / 2, 0, 0] });
-  if (detail !== 'full') {
-    // 中景只保留壳体和一圈蓝环，足够辨认关节位置
-    addMesh(group, kit.cylinder(radius * 1.01, radius * 1.01, 0.012, 16), emissive(kit, PALETTE.jointBlue, 0.55), {
-      position: [0, 0, length / 2 - 0.012],
-      rotation: [Math.PI / 2, 0, 0],
-      castShadow: false
-    });
-    return group;
-  }
-  const cap = satinDark(kit, PALETTE.jointCap);
-  const blue = emissive(kit, PALETTE.jointBlue, 0.55);
-  [1, -1].forEach(side => {
-    addMesh(group, kit.cylinder(radius * 0.86, radius * 0.86, 0.012, 40), cap, {
-      position: [0, 0, side * (length / 2 + 0.004)],
-      rotation: [Math.PI / 2, 0, 0],
-      castShadow: false
-    });
-    // AMR 关节标志性的蓝色环
-    addMesh(group, kit.cylinder(radius * 0.98, radius * 0.98, 0.01, 40), blue, {
-      position: [0, 0, side * (length / 2 - 0.012)],
-      rotation: [Math.PI / 2, 0, 0],
-      castShadow: false
-    });
-    addMesh(group, kit.cylinder(radius * 0.32, radius * 0.32, 0.006, 24), brushedSteel(kit, 0x7e848d), {
-      position: [0, 0, side * (length / 2 + 0.013)],
-      rotation: [Math.PI / 2, 0, 0],
-      castShadow: false
-    });
+  const shell = cobotShell(kit);
+  const alu = brushedSteel(kit, 0x9fa4ab);
+  const dark = satinDark(kit, PALETTE.jointCap);
+  addMesh(group, kit.cylinder(radius, radius, length, detail === 'full' ? 36 : 16), shell, {
+    rotation: [Math.PI / 2, 0, 0]
   });
+  if (detail === 'full') {
+    [-1, 1].forEach(side => {
+      addMesh(group, kit.cylinder(radius * 0.72, radius * 0.72, 0.006, 24), dark, {
+        position: [0, 0, (side * length) / 2 + side * 0.002],
+        rotation: [Math.PI / 2, 0, 0],
+        castShadow: false
+      });
+      addMesh(group, kit.cylinder(radius * 0.3, radius * 0.3, 0.01, 16), alu, {
+        position: [0, 0, (side * length) / 2 + side * 0.003],
+        rotation: [Math.PI / 2, 0, 0],
+        castShadow: false
+      });
+    });
+  }
   return group;
 }
 
 function createLink(kit: TwinKit, radius: number, length: number, name: string) {
   const group = new THREE.Group();
-  group.name = `${name}-link`;
-  addMesh(group, kit.cylinder(radius * 0.92, radius, length, 36), cobotShell(kit), { position: [0, length / 2, 0] });
+  group.name = name;
+  const shell = cobotShell(kit);
+  addMesh(group, kit.cylinder(radius, radius, length, 32), shell, {
+    position: [0, length / 2, 0]
+  });
   return group;
 }
 
-/** 末端夹爪（含视觉、扫码、测距）。手指沿局部 X 开合，工具方向为局部 -Y。 */
 function createGripper(kit: TwinKit, detail: AmrDetail) {
   const group = new THREE.Group();
-  group.name = 'gripper-unit';
-  const dark = satinDark(kit, 0x2c2e33);
-  const alu = brushedSteel(kit, 0xb9bec5);
-  const finger = satinDark(kit, 0x2c2e33);
-
+  group.name = 'gripper';
+  const alu = brushedSteel(kit, 0xa5abb3);
+  const dark = satinDark(kit, 0x22242a);
   const fingers: any[] = [];
-  const mkFinger = (side: number) => {
-    const mesh = addMesh(group, kit.box(0.012, 0.09, 0.07), finger, { position: [side * 0.105, -0.185, 0] });
-    fingers.push(mesh);
+
+  const mkFinger = (side: -1 | 1) => {
+    const finger = new THREE.Group();
+    finger.name = side === -1 ? 'finger-left' : 'finger-right';
+    finger.position.x = side * 0.078;
+    group.add(finger);
+    fingers.push(finger);
+    addMesh(finger, kit.box(0.014, 0.12, 0.038), alu, { position: [0, -0.06, 0] });
+    addMesh(finger, kit.box(0.008, 0.11, 0.034), rubber(kit, 0x1b1d21), {
+      position: [-side * 0.008, -0.065, 0],
+      castShadow: false
+    });
+    addMesh(finger, kit.box(0.016, 0.012, 0.034), alu, { position: [-side * 0.008, -0.118, 0] });
   };
 
   if (detail === 'mid') {
-    addMesh(group, kit.box(0.17, 0.05, 0.11), dark, { position: [0, -0.05, 0] });
-    addMesh(group, kit.box(0.13, 0.05, 0.08), alu, { position: [0, -0.125, 0] });
+    addMesh(group, kit.cylinder(0.045, 0.045, 0.02, 16), alu, { position: [0, -0.01, 0] });
+    addMesh(group, kit.box(0.18, 0.07, 0.12), dark, { position: [0, -0.055, 0] });
     mkFinger(-1);
     mkFinger(1);
     return { group, fingers: fingers as [any, any] };
@@ -293,11 +303,9 @@ function createArm(kit: TwinKit, detail: AmrDetail): ArmBuild {
   grip.group.rotation.x = Math.PI;
   j5.add(grip.group);
 
-  // 夹爪里夹着的料盒：长轴沿工具方向，手指夹在料盒宽度方向
   const held = new THREE.Mesh(magazineGeometry(kit), magazineMaterial(kit));
   held.name = 'held-magazine';
   held.rotation.z = Math.PI / 2;
-  // 料盒几何原点在底面中心，旋转后沿 -X 方向展开，补回半个高度让它居中夹在两指之间
   held.position.set(0.0605, -0.2, 0);
   held.castShadow = true;
   held.visible = false;
@@ -306,10 +314,7 @@ function createArm(kit: TwinKit, detail: AmrDetail): ArmBuild {
   return { root, joints: { j1, j2, j3, j4, j5 }, fingers: grip.fingers, heldMagazine: held };
 }
 
-/* ------------------------------------------------------------------ 静态车体与料架 */
-
-/** 车体 + 料架的静态零件，按材质合并后所有车辆共用几何。 */
-function staticBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
+function staticCollaborativeBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
   const key = `amr-static:${detail}`;
   return kit.geo(key, () => {
     const asm = new Assembly();
@@ -330,7 +335,6 @@ function staticBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
     asm.add(kit.roundedBox(L - 0.05, 0.42, W - 0.03, 0.04, 4), anthracite, { position: [0, 0.43, 0] });
     asm.add(kit.roundedBox(L, 0.09, W, 0.025, 3), white, { position: [0, deck - 0.045, 0] });
 
-    // 侧面板缝、散热槽（近景细节）
     if (detail === 'full') {
       [1, -1].forEach(side => {
         const z = side * (W / 2 - 0.013);
@@ -350,53 +354,25 @@ function staticBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
           rotation: [Math.PI / 2, 0, 0]
         });
       });
-      asm.add(kit.roundedBox(0.03, 0.05, 0.16, 0.008, 2), black, { position: [L / 2 - 0.03, 0.5, 0] });
-      [
-        [L / 2 - 0.09, -(W / 2 - 0.08)],
-        [-(L / 2 - 0.09), W / 2 - 0.08]
-      ].forEach(([x, z]) => {
-        asm.add(kit.cylinder(0.034, 0.038, 0.05, 28), dark, { position: [x, 0.235, z] });
-        asm.add(kit.cylinder(0.03, 0.03, 0.01, 28), smokedGlass(kit, 0x1a1c22, 0.9), { position: [x, 0.263, z] });
-      });
-      // 急停与控制按钮
-      asm.add(kit.cylinder(0.02, 0.02, 0.012, 20), glossPlastic(kit, 0xef4444), {
-        position: [L / 2 - 0.08, deck + 0.006, W / 2 - 0.08]
-      });
-      [0.56, 0.5, 0.44].forEach((y, i) => {
-        asm.add(kit.cylinder(0.011, 0.011, 0.008, 18), glossPlastic(kit, i === 0 ? 0xef4444 : 0xd4d4d8), {
-          position: [-0.52, y, W / 2 - 0.01],
-          rotation: [Math.PI / 2, 0, 0]
-        });
-      });
-      asm.add(kit.cylinder(0.02, 0.024, 0.04, 20), glossPlastic(kit, 0x38bdf8), { position: [-0.05, deck + 0.02, -0.22] });
+      asm.add(kit.cylinder(0.048, 0.048, 0.042, 32), satinDark(kit, 0x1a1c20), { position: [L / 2 - 0.06, 0.19, -W / 2 + 0.06] });
+      asm.add(kit.cylinder(0.048, 0.048, 0.042, 32), satinDark(kit, 0x1a1c20), { position: [-L / 2 + 0.06, 0.19, W / 2 - 0.06] });
     }
 
-    // 机械臂底座
-    // （底座本身在 createArm 内部，这里只放料架）
+    // 旋转料架静态框架
     const T = AMR.tower;
     const base = { x: T.x, y: deck, z: T.z };
-    const bay = T.bayDepth;
-    const spineW = T.w - bay;
-    asm.add(kit.roundedBox(T.w, 0.06, T.d, 0.03, 3), towerPaint, { position: [base.x, base.y + 0.03, base.z] });
-    asm.add(kit.roundedBox(T.w, 0.06, T.d, 0.03, 3), towerPaint, { position: [base.x, base.y + T.h - 0.03, base.z] });
-    // 脊柱在 -X，开口朝 +X。后壁和层板都留出间隙，避免和脊柱共面，鼠标转动时不会抢深度闪成马赛克
-    const spineFront = base.x - T.w / 2 + spineW;
-    asm.add(kit.roundedBox(spineW - 0.01, T.h - 0.14, T.d - 0.012, 0.04, 3), towerPaint, {
-      position: [base.x - T.w / 2 + (spineW - 0.01) / 2, base.y + T.h / 2, base.z]
-    });
-    const sideThick = 0.024;
+    const spineW = T.w - T.bayDepth;
+    asm.add(kit.cylinder(0.14, 0.14, 0.018, 36), steel, { position: [base.x, base.y + 0.009, base.z] });
+    asm.add(kit.box(T.w, 0.02, T.d), towerPaint, { position: [base.x, base.y + 0.028, base.z] });
+    asm.add(kit.box(spineW, T.h, T.d), towerPaint, { position: [base.x - T.w / 2 + spineW / 2, base.y + T.h / 2 + 0.038, base.z] });
+    asm.add(kit.box(T.w, 0.022, T.d), towerPaint, { position: [base.x, base.y + T.h + 0.027, base.z] });
     [-1, 1].forEach(side => {
-      const sideOuter = T.d / 2 - 0.008;
-      asm.add(kit.box(bay - 0.02, T.h - 0.16, sideThick), towerPaint, {
-        position: [spineFront + (bay - 0.02) / 2 + 0.008, base.y + T.h / 2, base.z + side * (sideOuter - sideThick / 2)]
+      asm.add(kit.box(T.bayDepth, T.h, 0.014), towerPaint, {
+        position: [base.x + spineW / 2, base.y + T.h / 2 + 0.038, base.z + side * (T.d / 2 - 0.007)]
       });
     });
-    const panelDepth = 0.006;
-    const panelX = spineFront + 0.004 + panelDepth / 2;
-    asm.add(kit.box(panelDepth, T.h - 0.18, T.d - 0.08), dark, {
-      position: [panelX, base.y + T.h / 2, base.z]
-    });
-    const shelfRear = panelX + panelDepth / 2 + 0.006;
+
+    const shelfRear = base.x - T.w / 2 + spineW;
     const shelfFront = base.x + T.w / 2 - 0.016;
     const shelfLen = Math.max(0.08, shelfFront - shelfRear);
     const shelfX = (shelfRear + shelfFront) / 2;
@@ -413,18 +389,101 @@ function staticBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
         });
       }
     }
-    // 三色灯立杆底座
     asm.add(kit.cylinder(0.008, 0.008, 0.02, 12), steel, { position: [base.x - T.w / 2 + spineW / 2, base.y + T.h + 0.01, base.z] });
     return asm.build(kit);
   }) as Array<{ geometry: any; material: any }>;
 }
 
-/* ------------------------------------------------------------------ 构建 */
+/* ================================================================== 2. 顶升机器人专有构件 */
 
-export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
+function foupGeometry(kit: TwinKit) {
+  return kit.geo('foup-300mm', () => {
+    const asm = new Assembly();
+    const darkHousing = satinDark(kit, 0x1b202a);
+    const clearGlass = smokedGlass(kit, 0x0f2027, 0.85);
+    const orangeSeal = emissive(kit, 0xf97316, 0.45);
+    const steelMat = brushedSteel(kit, 0x9ca3af);
+
+    // 晶圆盒主体 (SEMI E47.1 300mm FOUP)
+    asm.add(kit.roundedBox(0.36, 0.32, 0.36, 0.02, 3), darkHousing, { position: [0, 0.16, 0] });
+    // 前面密封晶圆门
+    asm.add(kit.box(0.012, 0.24, 0.28), clearGlass, { position: [0.181, 0.16, 0] });
+    asm.add(kit.box(0.004, 0.25, 0.29), orangeSeal, { position: [0.177, 0.16, 0] });
+    // 顶部机械手接口法兰 (Robotic Handling Flange)
+    asm.add(kit.box(0.12, 0.016, 0.12), steelMat, { position: [0, 0.328, 0] });
+    asm.add(kit.cylinder(0.022, 0.022, 0.03, 16), steelMat, { position: [0, 0.345, 0] });
+    // 底部运动学耦合槽与把手
+    [-0.12, 0.12].forEach(x => {
+      [-0.12, 0.12].forEach(z => {
+        asm.add(kit.cylinder(0.014, 0.014, 0.014, 12), steelMat, { position: [x, 0.007, z] });
+      });
+    });
+    return asm.build(kit);
+  }) as Array<{ geometry: any; material: any }>;
+}
+
+function lifterPlateGeometry(kit: TwinKit) {
+  return kit.geo('lifter-plate', () => {
+    const asm = new Assembly();
+    const R = LIFTER.plateRadius;
+    const steel = brushedSteel(kit, 0x8a929e);
+    const rub = rubber(kit, 0x22252a);
+
+    // 顶升旋转托盘
+    asm.add(kit.cylinder(R, R, 0.032, 36), steel, { position: [0, 0.016, 0] });
+    // 4 点防滑橡胶高摩擦衬垫
+    for (let i = 0; i < 4; i += 1) {
+      const angle = (i * Math.PI) / 2 + Math.PI / 4;
+      const px = Math.cos(angle) * (R * 0.65);
+      const pz = Math.sin(angle) * (R * 0.65);
+      asm.add(kit.box(0.065, 0.005, 0.065), rub, { position: [px, 0.034, pz] });
+    }
+    return asm.build(kit);
+  }) as Array<{ geometry: any; material: any }>;
+}
+
+function staticLifterBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
+  const key = `lifter-static:${detail}`;
+  return kit.geo(key, () => {
+    const asm = new Assembly();
+    const L = LIFTER.length;
+    const W = LIFTER.width;
+    const H = LIFTER.height;
+    const shell = cobotShell(kit);
+    const black = satinDark(kit, 0x141820);
+    const dark = satinDark(kit, 0x222732);
+    const glass = smokedGlass(kit, 0x111622, 0.9);
+
+    // 1. 底盘黑曜石裙边与防撞橡胶缓冲带
+    asm.add(kit.roundedBox(L - 0.02, 0.11, W - 0.02, 0.03, 3), black, { position: [0, 0.065, 0] });
+    asm.add(kit.roundedBox(L + 0.008, 0.03, W + 0.008, 0.015), satinDark(kit, 0x1a1a1f), { position: [0, 0.045, 0] });
+
+    // 2. 瓷白低矮流线型上壳
+    asm.add(kit.roundedBox(L - 0.04, H - 0.11, W - 0.04, 0.035, 4), shell, { position: [0, 0.11 + (H - 0.11) / 2, 0] });
+
+    // 3. 对角对置安全激光雷达 (Front-Right & Rear-Left LiDAR SICK)
+    const lidarCut = (x: number, z: number) => {
+      asm.add(kit.cylinder(0.06, 0.06, 0.065, 24), glass, { position: [x, 0.12, z] });
+      asm.add(kit.cylinder(0.045, 0.045, 0.07, 16), dark, { position: [x, 0.12, z] });
+    };
+    lidarCut(L / 2 - 0.08, -(W / 2 - 0.08));
+    lidarCut(-(L / 2 - 0.08), W / 2 - 0.08);
+
+    // 4. 顶升沉槽导轨圈 (中央旋转升降槽)
+    asm.add(kit.cylinder(LIFTER.plateRadius + 0.02, LIFTER.plateRadius + 0.02, 0.015, 36), dark, { position: [0, H - 0.005, 0] });
+
+    return asm.build(kit);
+  }) as Array<{ geometry: any; material: any }>;
+}
+
+/* ================================================================== 3. 模型构建工厂 */
+
+/** 构建协作机器人 (AMR 复合移动机器人) */
+export function buildCollaborativeAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   const group = new THREE.Group();
-  group.name = `amr-${detail}`;
+  group.name = `amr-collab-${detail}`;
   const rig: AmrRig = {
+    modelType: 'collaborative',
     detail,
     group,
     joints: null,
@@ -456,8 +515,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
     });
     const material = kit.mat('amr-far-mat', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.08 }));
     const body = new THREE.Mesh(geometry, material);
-    body.castShadow = false;
-    body.receiveShadow = false;
     group.add(body);
     const lamp = new THREE.Mesh(kit.box(0.04, 0.06, 0.28), statusLedMaterials(kit).green);
     lamp.position.set(L / 2 + 0.01, 0.32, 0);
@@ -466,21 +523,18 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
     return rig;
   }
 
-  // 悬挂与车身倾角组（俯仰与侧倾动效作用于此，车轮保持贴地）
   const chassis = new THREE.Group();
   chassis.name = 'chassis';
   group.add(chassis);
   rig.chassis = chassis;
 
-  // 静态车体（合并网格，所有车辆共用几何）
-  for (const part of staticBodyParts(kit, detail)) {
+  for (const part of staticCollaborativeBodyParts(kit, detail)) {
     const mesh = new THREE.Mesh(part.geometry, part.material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     chassis.add(mesh);
   }
 
-  // 驱动轮与脚轮
   const tyre = rubber(kit);
   const hubMat = brushedSteel(kit, 0x8b9096);
   const driveWheels: { left: any; right: any } = { left: null, right: null };
@@ -488,7 +542,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   const castorWheels: any[] = [];
 
   [-1, 1].forEach(side => {
-    // 左右独立驱动轮（差速动效，原点置于轮毂轴心）
     const driveKnuckle = new THREE.Group();
     driveKnuckle.position.set(0.05, 0.105, side * (W / 2 - 0.04));
     group.add(driveKnuckle);
@@ -507,7 +560,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
     if (detail === 'full') {
       addMesh(wheel, kit.cylinder(0.06, 0.06, 0.064, 32), hubMat, { castShadow: false });
       [-0.5, 0.5].forEach(x => {
-        // 前后独立万向转向节脚轮（具备随速偏转与转向自转）
         const knuckle = new THREE.Group();
         knuckle.position.set(x, 0.05, side * 0.2);
         knuckle.userData.armX = x;
@@ -528,7 +580,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   rig.castorKnuckles = castorKnuckles;
   rig.castorWheels = castorWheels;
 
-  // 状态 LED：近景为四角灯条 + 前灯条，中景只有前灯条
   const leds = statusLedMaterials(kit);
   const ledSpots: Array<[number, number, number, number, number]> =
     detail === 'full'
@@ -549,14 +600,12 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   });
   rig.statusLeds.push(frontBar);
 
-  // 料架：开口始终朝 +X（朝向机械臂），挂在车身倾角组上
   const tower = new THREE.Group();
   tower.name = 'tower';
   tower.position.set(AMR.tower.x, AMR.deck, AMR.tower.z);
   chassis.add(tower);
   rig.tower = tower;
 
-  // 8 个储位里的料盒
   const magGeo = magazineGeometry(kit);
   const magMat = magazineMaterial(kit);
   for (let i = 0; i < AMR.slotCount; i += 1) {
@@ -571,7 +620,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
     rig.slotMagazines.push(mag);
   }
 
-  // 三色灯
   const lampY = AMR.tower.h + 0.03;
   const lampX = -AMR.tower.w / 2 + (AMR.tower.w - AMR.tower.bayDepth) / 2;
   const colors = [PALETTE.signalGreen, PALETTE.signalYellow, PALETTE.signalRed];
@@ -583,7 +631,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
     return lamp;
   });
 
-  // 机械臂挂在车身倾角组上
   const arm = createArm(kit, detail);
   arm.root.position.set(AMR.armRoot.x, AMR.deck, AMR.armRoot.z);
   chassis.add(arm.root);
@@ -591,7 +638,6 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   rig.fingers = arm.fingers;
   rig.heldMagazine = arm.heldMagazine;
 
-  // 显示屏（近景）：显示车号、作业状态与电量，状态变化时才重绘
   if (detail === 'full') {
     const canvas = document.createElement('canvas');
     canvas.width = 320;
@@ -641,7 +687,205 @@ export function buildAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   return rig;
 }
 
-/** 远景标记的共用材质：按状态色缓存，所有车辆复用。 */
+/** 构建潜伏顶升机器人 (Cleanroom Latent Lifter AMR) */
+export function buildLifterAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
+  const group = new THREE.Group();
+  group.name = `amr-lifter-${detail}`;
+  const rig: AmrRig = {
+    modelType: 'lifter',
+    detail,
+    group,
+    joints: null,
+    fingers: null,
+    tower: null,
+    slotMagazines: [],
+    heldMagazine: null,
+    wheels: [],
+    statusLeds: [],
+    towerLamps: null,
+    marker: null,
+    hmi: null
+  };
+  const L = LIFTER.length;
+  const W = LIFTER.width;
+  const H = LIFTER.height;
+
+  if (detail === 'far') {
+    const geometry = kit.geo('lifter-far', () => {
+      const parts: Parameters<typeof mergePainted>[0] = [
+        { geometry: kit.box(L, 0.11, W), color: PALETTE.anthracite, position: [0, 0.055, 0] },
+        { geometry: kit.box(L - 0.04, 0.17, W - 0.04), color: PALETTE.amrWhite, position: [0, 0.195, 0] },
+        { geometry: kit.cylinder(0.26, 0.26, 0.03, 16), color: 0x475569, position: [0, 0.29, 0] }
+      ];
+      return kit.own(mergePainted(parts));
+    });
+    const material = kit.mat('lifter-far-mat', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.08 }));
+    const body = new THREE.Mesh(geometry, material);
+    group.add(body);
+    const lamp = new THREE.Mesh(kit.box(0.04, 0.04, 0.32), statusLedMaterials(kit).green);
+    lamp.position.set(L / 2 + 0.01, 0.2, 0);
+    group.add(lamp);
+    rig.statusLeds.push(lamp);
+    return rig;
+  }
+
+  const chassis = new THREE.Group();
+  chassis.name = 'chassis';
+  group.add(chassis);
+  rig.chassis = chassis;
+
+  for (const part of staticLifterBodyParts(kit, detail)) {
+    const mesh = new THREE.Mesh(part.geometry, part.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    chassis.add(mesh);
+  }
+
+  // 顶升旋转托盘组
+  const lifterPlateGroup = new THREE.Group();
+  lifterPlateGroup.name = 'lifter-plate';
+  lifterPlateGroup.position.set(0, H - 0.015, 0);
+  for (const part of lifterPlateGeometry(kit)) {
+    const mesh = new THREE.Mesh(part.geometry, part.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    lifterPlateGroup.add(mesh);
+  }
+  chassis.add(lifterPlateGroup);
+  rig.lifterPlate = lifterPlateGroup;
+
+  // SEMI 300mm FOUP 载具（顶升负载，根据 holdingPayload 显隐）
+  const foupParts = foupGeometry(kit);
+  const foupGroup = new THREE.Group();
+  foupGroup.name = 'foup-payload';
+  foupGroup.position.set(0, H + 0.018, 0);
+  for (const part of foupParts) {
+    const pMesh = new THREE.Mesh(part.geometry, part.material);
+    pMesh.castShadow = true;
+    pMesh.receiveShadow = true;
+    foupGroup.add(pMesh);
+  }
+  foupGroup.visible = false;
+  chassis.add(foupGroup);
+  rig.foupPayload = foupGroup;
+
+  // 驱动轮与 4 角辅助脚轮
+  const tyre = rubber(kit);
+  const hubMat = brushedSteel(kit, 0x8b9096);
+  const driveWheels: { left: any; right: any } = { left: null, right: null };
+
+  [-1, 1].forEach(side => {
+    const driveKnuckle = new THREE.Group();
+    driveKnuckle.position.set(0, 0.09, side * (W / 2 - 0.038));
+    group.add(driveKnuckle);
+
+    const wheel = addMesh(driveKnuckle, kit.cylinder(0.09, 0.09, 0.055, detail === 'full' ? 36 : 16), tyre, {
+      position: [0, 0, 0],
+      rotation: [Math.PI / 2, 0, 0]
+    });
+    rig.wheels.push(wheel);
+    if (side === -1) {
+      driveWheels.left = wheel;
+    } else {
+      driveWheels.right = wheel;
+    }
+
+    if (detail === 'full') {
+      addMesh(wheel, kit.cylinder(0.055, 0.055, 0.058, 24), hubMat, { castShadow: false });
+      [-0.45, 0.45].forEach(x => {
+        const castor = new THREE.Group();
+        castor.position.set(x, 0.045, side * 0.25);
+        group.add(castor);
+        const cWheel = addMesh(castor, kit.cylinder(0.042, 0.042, 0.03, 16), tyre, {
+          position: [0, 0, 0],
+          rotation: [Math.PI / 2, 0, 0]
+        });
+        rig.wheels.push(cWheel);
+      });
+    }
+  });
+
+  rig.driveWheels = driveWheels;
+
+  // 状态 LED：低矮前贯穿呼吸灯带 + 4 角示宽灯
+  const leds = statusLedMaterials(kit);
+  const frontBar = addMesh(chassis, kit.box(0.006, 0.016, 0.46), leds.cyan, {
+    position: [L / 2 + 0.002, 0.16, 0],
+    castShadow: false
+  });
+  rig.statusLeds.push(frontBar);
+
+  if (detail === 'full') {
+    const cornerSpots: Array<[number, number, number, number, number]> = [
+      [L / 2 - 0.02, 0.16, W / 2 + 0.002, 0.04, 0.006],
+      [L / 2 - 0.02, 0.16, -W / 2 - 0.002, 0.04, 0.006],
+      [-L / 2 + 0.02, 0.16, W / 2 + 0.002, 0.04, 0.006],
+      [-L / 2 + 0.02, 0.16, -W / 2 - 0.002, 0.04, 0.006]
+    ];
+    cornerSpots.forEach(([x, y, z, sx, sz]) => {
+      const mesh = addMesh(chassis, kit.box(sx, 0.06, sz), leds.cyan, { position: [x, y, z], castShadow: false });
+      rig.statusLeds.push(mesh);
+    });
+
+    // 尾部微型车况状态屏
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const screenMat = new THREE.MeshStandardMaterial({
+      map: texture,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: texture,
+      emissiveIntensity: 0.7,
+      roughness: 0.15,
+      toneMapped: false
+    });
+    const bezel = addMesh(chassis, kit.roundedBox(0.2, 0.07, 0.01, 0.005, 2), satinDark(kit, 0x111317), {
+      position: [-(L / 2 + 0.002), 0.21, 0],
+      rotation: [0, Math.PI, 0]
+    });
+    const panel = new THREE.Mesh(kit.box(0.18, 0.054, 0.002), screenMat);
+    panel.position.set(0, 0, 0.006);
+    bezel.add(panel);
+
+    let lastKey = '';
+    rig.hmi = {
+      update(lines: string[]) {
+        const key = lines.join('|');
+        if (!ctx || key === lastKey) return;
+        lastKey = key;
+        ctx.fillStyle = '#0a0e17';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#00d2ff';
+        ctx.fillRect(0, 0, canvas.width, 24);
+        ctx.fillStyle = '#041824';
+        ctx.font = 'bold 16px monospace';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lines[0] ?? '', 8, 12);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '600 18px sans-serif';
+        lines.slice(1, 3).forEach((line, i) => ctx.fillText(line, 8, 54 + i * 36));
+        texture.needsUpdate = true;
+      }
+    };
+    kit.own(texture);
+    kit.own(screenMat);
+  }
+
+  return rig;
+}
+
+/** 统一调度入口：根据机型构建协作机器人或顶升机器人 */
+export function buildAmr(kit: TwinKit, detail: AmrDetail, modelType: AmrModelType = 'collaborative'): AmrRig {
+  if (modelType === 'lifter') {
+    return buildLifterAmr(kit, detail);
+  }
+  return buildCollaborativeAmr(kit, detail);
+}
+
+/** 远景状态圆点（共用纹理材质，不分配额外内存） */
 export function markerMaterialFor(kit: TwinKit, color: number) {
   const texture = kit.geo('marker-tex', () => {
     const canvas = document.createElement('canvas');
@@ -672,10 +916,9 @@ export function markerMaterialFor(kit: TwinKit, color: number) {
   }));
 }
 
-/** 远景标记：始终保持固定屏幕大小的状态圆点。 */
 export function createMarker(kit: TwinKit, color: number) {
   const sprite = new THREE.Sprite(markerMaterialFor(kit, color));
-  sprite.scale.set(0.022, 0.022, 1);
+  sprite.scale.set(0.02, 0.02, 1);
   sprite.renderOrder = 30;
   sprite.raycast = () => {};
   return sprite;
