@@ -342,31 +342,9 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
       <FactoryYardCanvas ref="canvasRef" :dark="themeStore.darkMode" />
       <div class="console-vignette" />
 
-      <!-- Layer 1.5: Floating 3D AMR HUD Badges & Holographic Spatial Zone Labels -->
+      <!-- Layer 1.5: Floating 3D AMR HUD Badges (Dynamic Real Data) -->
       <div class="fab-spatial-overlay" aria-hidden="true">
-        <!-- Holographic 3D Zone Projections -->
-        <div class="spatial-zone spatial-zone--litho" style="left: 43.5%; top: 14%;">
-          <span class="spatial-zone__en">LITHOGRAPHY</span>
-          <span class="spatial-zone__cn">光刻区</span>
-        </div>
-        <div class="spatial-zone spatial-zone--etch" style="left: 59%; top: 19%;">
-          <span class="spatial-zone__en">ETCH</span>
-          <span class="spatial-zone__cn">刻蚀区</span>
-        </div>
-        <div class="spatial-zone spatial-zone--cvd" style="left: 73%; top: 17%;">
-          <span class="spatial-zone__en">CVD</span>
-          <span class="spatial-zone__cn">沉积区</span>
-        </div>
-        <div class="spatial-zone spatial-zone--storage" style="left: 29.5%; top: 80%;">
-          <span class="spatial-zone__cn">物料存储区</span>
-          <span class="spatial-zone__en">(FOUP/Carrier)</span>
-        </div>
-        <div class="spatial-zone spatial-zone--pack" style="left: 77%; top: 67%;">
-          <span class="spatial-zone__en">PACK</span>
-          <span class="spatial-zone__cn">封装区</span>
-        </div>
-
-        <!-- Floating AMR HUD Telemetry Badges anchored to active robots (Dynamic Real Data) -->
+        <!-- Floating AMR HUD Telemetry Badges anchored to active robots -->
         <div
           v-for="(v, idx) in activeTelemetryVehicles"
           :key="v.name || idx"

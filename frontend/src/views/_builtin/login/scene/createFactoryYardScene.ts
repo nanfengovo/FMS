@@ -865,19 +865,8 @@ export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
   chargingLight.position.set(3.8, 1.5, 2.8);
   scene.add(chargingLight);
 
-  // 4. Ground Floor & Cleanroom Cyber Grid (Procedural 300mm Fab Epoxy Tiles)
-  const floorTex = makeCleanroomFloorTexture();
-  floorTex.wrapS = THREE.RepeatWrapping;
-  floorTex.wrapT = THREE.RepeatWrapping;
-  floorTex.repeat.set(2, 2);
-
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex,
-    color: dark ? 0x22364c : 0xf2f7fc,
-    metalness: 0.38,
-    roughness: 0.18,
-    envMapIntensity: 1.2
-  });
+  // 4. Ground Shadow Receiver & Cleanroom Cyber Grid (Lets photorealistic fab show through 100%)
+  const floorMat = new THREE.ShadowMaterial({ opacity: dark ? 0.35 : 0.18 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(64, 54), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
@@ -887,38 +876,12 @@ export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
   gridHelper.position.y = 0.004;
   const gridMat = gridHelper.material as THREE.Material;
   gridMat.transparent = true;
-  gridMat.opacity = 0.28;
+  gridMat.opacity = dark ? 0.10 : 0.05;
   scene.add(gridHelper);
 
-  // 5. Cleanroom Fab Equipment Infrastructure
-  // 物料存储区: Foreground FOUP Stocker Bay
-  const stocker = createFoupStockerBay(mats);
-  stocker.position.set(-3.6, 0, 4.2);
-  stocker.rotation.y = Math.PI / 10;
-  scene.add(stocker);
-
-  // 光刻区: ASML-style immersion Lithography Scanner
-  const litho = createLithoScanner(mats);
-  litho.position.set(-1.2, 0, -4.8);
-  scene.add(litho);
-
-  // 刻蚀区: Multi-chamber Etch Reactor Cluster Tool
-  const etch = createEtchClusterTool(mats);
-  etch.position.set(4.8, 0, -3.6);
-  scene.add(etch);
-
-  // Cleanroom Structural Pillars with Hazard Markings
-  const pillarPos: [number, number][] = [[-7.5, -6.5], [7.5, -6.5], [-7.5, 6.5], [7.5, 6.5]];
-  pillarPos.forEach(([px, pz]) => {
-    const pillar = createCleanroomPillar(mats);
-    pillar.position.set(px, 0, pz);
-    scene.add(pillar);
-  });
-
-  // Overhead cleanroom cable ladder trays
-  const tray = createCableTray(20, mats);
-  tray.position.set(0, 5.2, -1.2);
-  scene.add(tray);
+  // 5. Cleanroom Optical Laser Highway & AMRs
+  // The equipment is rendered in high-definition photorealism by the backdrop image.
+  // Three.js provides the interactive digital twin layer: real-time AMRs, laser paths, and telemetry.
 
   // 6. Navigation Laser Network (Orthogonal Highway with Fillets)
   const path1Points = [
@@ -1089,10 +1052,10 @@ export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
 
   return {
     setTheme(dark: boolean) {
-      floorMat.color.setHex(dark ? 0x22364c : 0xf2f7fc);
+      floorMat.opacity = dark ? 0.35 : 0.18;
       cleanSun.intensity = dark ? 1.8 : 2.4;
       hemi.intensity = dark ? 1.2 : 1.7;
-      gridMat.opacity = dark ? 0.28 : 0.14;
+      gridMat.opacity = dark ? 0.10 : 0.05;
     },
     triggerWarp() {
       const startTime = performance.now();

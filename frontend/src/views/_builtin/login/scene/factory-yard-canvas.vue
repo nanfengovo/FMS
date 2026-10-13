@@ -97,18 +97,20 @@ defineExpose({
 
 .cleanroom-backdrop {
   position: absolute;
-  inset: -20px;
+  inset: -24px;
   background-image: url('/fab_photoreal.jpg');
   background-position: center 46%;
   background-size: cover;
   background-repeat: no-repeat;
-  filter: blur(14px) saturate(0.85) opacity(0.28);
+  filter: contrast(1.08) saturate(1.12) brightness(0.96);
+  opacity: 1;
   will-change: transform;
-  transition: filter 0.3s ease;
+  transition: filter 0.4s ease, opacity 0.4s ease;
 }
 
 .factory-yard-container.is-light .cleanroom-backdrop {
-  filter: blur(14px) saturate(0.8) opacity(0.20) brightness(1.15);
+  filter: contrast(1.04) saturate(1.06) brightness(1.04);
+  opacity: 0.96;
 }
 
 .factory-yard-canvas {
