@@ -63,16 +63,37 @@ public class FmsAppService
         // 3. 动作与RFID校验事件回调 (对接 PDF 5. 请求设备动作放行 & 6. 物料 RFID 校验)
         Engine.OrderActionExecuting += async (_, e) =>
         {
-            if (!string.IsNullOrEmpty(e.Step.OptionCode) && e.Step.OptionCode != "0,0")
+            var profile = RcsConfig.ActiveProfile;
+            bool needPermit = e.Step.RequiresActionPermission ||
+                (profile.AlwaysRequestActionPermission &&
+                 e.Step.Action is ActionType.LiftUp or ActionType.PutDown) ||
+                (!string.IsNullOrEmpty(e.Step.OptionCode) && e.Step.OptionCode != "0,0" &&
+                 e.Step.Action is ActionType.LiftUp or ActionType.PutDown or ActionType.Wait or ActionType.CheckRfid);
+
+            if (needPermit && !e.Step.IsActionPermitted)
             {
+                e.Step.RequiresActionPermission = true;
                 e.Step.IsActionPermitted = await RcsCallback.RequestActionPermissionAsync(
-                    e.Order.OrderSerial, e.Vehicle.Id, e.Step.OptionCode, e.Order.TaskType);
+                    e.Order.OrderSerial, e.Vehicle.Id, e.Step.OptionCode ?? "0,0", e.Order.TaskType);
+            }
+            else if (!needPermit)
+            {
+                e.Step.IsActionPermitted = true;
             }
 
-            if (!string.IsNullOrEmpty(e.Step.CargoId))
+            bool needRfid = e.Step.RequiresRfidVerify ||
+                (profile.EnableRfidCallback && !string.IsNullOrEmpty(e.Step.CargoId) &&
+                 e.Step.Action is ActionType.LiftUp or ActionType.PutDown or ActionType.CheckRfid);
+
+            if (needRfid && !e.Step.IsRfidVerified)
             {
+                e.Step.RequiresRfidVerify = true;
                 e.Step.IsRfidVerified = await RcsCallback.VerifyCargoRfidAsync(
                     e.Order.OrderSerial, e.Vehicle.Id, e.Step.CargoId, e.Order.TaskType);
+            }
+            else if (!needRfid)
+            {
+                e.Step.IsRfidVerified = true;
             }
         };
 
@@ -114,6 +135,160 @@ public class FmsAppService
     public int TotalPointCloudCount { get; set; } = 0;
     public MapRaster? CurrentRaster { get; private set; }
     public int DownsampleFactor { get; set; } = 25;
+
+    /// <summary>
+    /// 将 RCS 下发的点位号解析为当前地图 NodeId（Profile.NodeAliases + 原样匹配）。
+    /// </summary>
+    public string? ResolveMapNodeId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string key = raw.Trim();
+        var aliases = RcsConfig.ActiveProfile.NodeAliases;
+        if (aliases != null && aliases.TryGetValue(key, out var mapped) && !string.IsNullOrEmpty(mapped))
+        {
+            key = mapped;
+        }
+
+        if (Engine.HasNode(key)) return key;
+
+        // 数字点位常见：23 / "0023"
+        if (long.TryParse(key, out var num))
+        {
+            string asNum = num.ToString();
+            if (Engine.HasNode(asNum)) return asNum;
+            if (aliases != null && aliases.TryGetValue(asNum, out var mappedNum) && Engine.HasNode(mappedNum))
+                return mappedNum;
+        }
+
+        return Engine.HasNode(key) ? key : null;
+    }
+
+    /// <summary>
+    /// 激活 RCS Profile：同步回调/推送地址，加载地图包，按 DefaultVehicleSerials 校正车队编号。
+    /// </summary>
+    public object ActivateRcsProfile(string profileId, bool loadMapPack = true)
+    {
+        var profile = RcsConfig.SetActiveProfile(profileId);
+        string mapMsg = "skipped";
+        if (loadMapPack)
+        {
+            mapMsg = LoadProfileMapPack(profile);
+        }
+
+        EnsureProfileVehicles(profile);
+        return new
+        {
+            profile,
+            mapPack = mapMsg,
+            nodeCount = Engine.Graph.Nodes.Count,
+            vehicleCount = Engine.Vehicles.Count,
+            callbackBase = RcsConfig.BaseCustomUrl,
+            pushUrl = RcsConfig.GetStatusReportUrl(),
+            handshakeMode = profile.HandshakeMode
+        };
+    }
+
+    public string LoadProfileMapPack(Fms.Domain.Rcs.RcsProfile profile)
+    {
+        string packId = string.IsNullOrWhiteSpace(profile.MapPackId) ? profile.Id : profile.MapPackId;
+        // BaseDirectory = .../Fms.HttpApi.Host/bin/Debug/netX.0 → 上溯 6 级到仓库根
+        string repoFromBin = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+        string cwd = Directory.GetCurrentDirectory();
+        string[] roots =
+        {
+            Path.Combine(AppContext.BaseDirectory, "map-packs", packId),
+            Path.Combine(cwd, "map-packs", packId),
+            Path.Combine(repoFromBin, "benchmarks", "maps", "packs", packId),
+            Path.GetFullPath(Path.Combine(cwd, "..", "..", "..", "benchmarks", "maps", "packs", packId)),
+            Path.GetFullPath(Path.Combine(cwd, "benchmarks", "maps", "packs", packId))
+        };
+
+        bool usePreset = false;
+        string? foundRoot = null;
+        foreach (var root in roots)
+        {
+            if (!Directory.Exists(root)) continue;
+            foundRoot = root;
+
+            string metaPath = Path.Combine(root, "meta.json");
+            if (File.Exists(metaPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
+                    if (doc.RootElement.TryGetProperty("nodeAliases", out var aliasEl) && aliasEl.ValueKind == JsonValueKind.Object)
+                    {
+                        profile.NodeAliases ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var p in aliasEl.EnumerateObject())
+                        {
+                            profile.NodeAliases[p.Name] = p.Value.GetString() ?? p.Name;
+                        }
+                    }
+                    if (doc.RootElement.TryGetProperty("usePresetBenchmark", out var presetEl) &&
+                        presetEl.ValueKind == JsonValueKind.True)
+                    {
+                        usePreset = true;
+                    }
+                }
+                catch { /* ignore meta parse */ }
+            }
+
+            string? mapinfo = Directory.GetFiles(root, "*mapinfo*.json").FirstOrDefault()
+                ?? Directory.GetFiles(root, "*.json").FirstOrDefault(f => !f.EndsWith("meta.json", StringComparison.OrdinalIgnoreCase));
+            string? xmap = Directory.GetFiles(root, "*.xmap").FirstOrDefault();
+
+            if (mapinfo != null)
+            {
+                LoadMapinfoJson(File.ReadAllText(mapinfo));
+                RcsConfig.SaveProfile(profile);
+                return $"loaded mapinfo:{Path.GetFileName(mapinfo)} from {root}";
+            }
+
+            if (xmap != null)
+            {
+                var parsed = MapParser.ParseXmapFileAsync(xmap).GetAwaiter().GetResult();
+                ApplyParsedMap(parsed);
+                RcsConfig.SaveProfile(profile);
+                return $"loaded xmap:{Path.GetFileName(xmap)} from {root}";
+            }
+
+            if (usePreset) break;
+        }
+
+        LoadPresetBenchmarkMap();
+        RcsConfig.SaveProfile(profile);
+        return foundRoot != null
+            ? $"preset benchmark + aliases from {foundRoot}"
+            : $"fallback preset benchmark map (pack '{packId}' not found)";
+    }
+
+    private void EnsureProfileVehicles(Fms.Domain.Rcs.RcsProfile profile)
+    {
+        var serials = profile.DefaultVehicleSerials;
+        if (serials == null || serials.Count == 0) return;
+
+        var standby = Engine.Graph.Nodes
+            .Where(n => n.Type == NodeType.StandbyPoint || n.Type == NodeType.JobPoint || n.Type == NodeType.Landmark)
+            .ToList();
+        if (standby.Count == 0) return;
+
+        int idx = 0;
+        foreach (var serial in serials)
+        {
+            string id = serial;
+            // 若已有 AMR-1 / AGV-1，尽量复用 Resolve
+            var resolved = Engine.ResolveVehicleId(serial);
+            if (resolved != null) continue;
+
+            var node = standby[idx % standby.Count];
+            var vehicle = new VehicleAggregate(id, $"AMR-{id}", new Pose2D(node.Position.X, node.Position.Y, 0))
+            {
+                CurrentNodeId = node.Id
+            };
+            Engine.RegisterVehicle(vehicle);
+            idx++;
+        }
+    }
 
     public async Task<XmapParseResultDto> LoadXmapAsDraftAsync(Stream stream)
     {
@@ -812,12 +987,41 @@ public class FmsAppService
         }
 
         // 3. 从数据库恢复车辆
-        var dbVehicles = await db.Vehicles.AsNoTracking().ToListAsync();
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE Fms_Vehicles ADD COLUMN IgnoreResourceReservation INTEGER DEFAULT 0;");
+        }
+        catch
+        {
+            // 忽略列已存在的情况
+        }
+
+        List<VehicleRecord> dbVehicles;
+        try
+        {
+            dbVehicles = await db.Vehicles.AsNoTracking().ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[FmsAppService] Warning: Failed to query Vehicles from db: {ex.Message}");
+            dbVehicles = new List<VehicleRecord>();
+        }
+
         if (dbVehicles.Count > 0)
         {
             foreach (var vr in dbVehicles)
             {
                 ApplyVehicleRecord(vr);
+            }
+
+            // 若数据库中所有车辆均为停用状态，默认启用前 3 台核心标杆车辆，保障调度体系立即可用
+            if (!Engine.Vehicles.Values.Any(v => v.IsEnabled))
+            {
+                foreach (var v in Engine.Vehicles.Values.Take(3))
+                {
+                    v.IsEnabled = true;
+                    v.IsOnline = true;
+                }
             }
         }
         else
@@ -1034,6 +1238,7 @@ public class FmsAppService
         v.Bms.VoltageV = vr.BatteryVoltage > 0 ? vr.BatteryVoltage : v.Bms.VoltageV;
         v.IsOnline = vr.IsOnline;
         v.IsEnabled = vr.IsEnabled;
+        v.IgnoreResourceReservation = vr.IgnoreResourceReservation;
         v.IsEstop = vr.IsEstop;
         v.Kinematics.MaxSpeed = vr.MaxSpeed > 0 ? vr.MaxSpeed : v.Kinematics.MaxSpeed;
         if (vr.Length > 0) v.Kinematics.Length = vr.Length;
@@ -1047,6 +1252,44 @@ public class FmsAppService
         if (!string.IsNullOrWhiteSpace(vr.HomeNodeId)) v.HomeNodeId = vr.HomeNodeId;
         if (!string.IsNullOrWhiteSpace(vr.CurrentNodeId)) v.CurrentNodeId = vr.CurrentNodeId;
         if (vr.LastHeartbeatUtc.HasValue && vr.LastHeartbeatUtc.Value != default) v.LastHeartbeatUtc = vr.LastHeartbeatUtc.Value;
+    }
+
+    public async Task<bool> DeleteVehicleAsync(string vehicleId, FmsDbContext? externalDb = null)
+    {
+        var resolved = Engine.ResolveVehicleId(vehicleId) ?? vehicleId;
+        if (!Engine.UnregisterVehicle(resolved))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (externalDb != null)
+            {
+                var record = await externalDb.Vehicles.FirstOrDefaultAsync(v => v.Id == resolved);
+                if (record != null)
+                {
+                    externalDb.Vehicles.Remove(record);
+                    await externalDb.SaveChangesAsync();
+                }
+                return true;
+            }
+
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<FmsDbContext>();
+            var dbRecord = await db.Vehicles.FirstOrDefaultAsync(v => v.Id == resolved);
+            if (dbRecord != null)
+            {
+                db.Vehicles.Remove(dbRecord);
+                await db.SaveChangesAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[FmsAppService] Error deleting vehicle {resolved} from DB: {ex.Message}");
+        }
+
+        return true;
     }
 
     public async Task PersistVehiclesAsync(FmsDbContext? externalDb = null)
@@ -1098,6 +1341,7 @@ public class FmsAppService
         record.Status = v.Status.ToString();
         record.IsOnline = v.IsOnline;
         record.IsEnabled = v.IsEnabled;
+        record.IgnoreResourceReservation = v.IgnoreResourceReservation;
         record.IsEstop = v.IsEstop;
         record.MapId = v.MapId ?? string.Empty;
         record.MapName = v.MapName ?? string.Empty;

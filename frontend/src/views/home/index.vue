@@ -104,7 +104,7 @@ onMounted(() => {
           </div>
         </div>
         <div class="flex items-baseline gap-2 mb-3">
-          <span class="font-mono text-32px font-extrabold text-sky-600 dark:text-sky-400 tracking-tight">{{ simStore.vehicles.length }}</span>
+          <span class="font-mono text-32px font-extrabold text-sky-600 dark:text-sky-400 tracking-tight">{{ simStore.fleetStats.online }}</span>
           <span class="text-11px text-slate-500 dark:text-slate-400 font-medium font-mono">台就绪</span>
         </div>
         <div class="flex items-center justify-between text-11px font-mono text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800/80 pt-2.5">

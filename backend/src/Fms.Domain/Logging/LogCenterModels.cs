@@ -26,6 +26,10 @@ public sealed class LogWrite
     public int? StatusCode { get; init; }
     public long? DurationMs { get; init; }
     public bool Success { get; init; } = true;
+    /// <summary>预提取的任务流水号，持久化到 TaskSerial 索引列。</summary>
+    public string? TaskSerial { get; init; }
+    /// <summary>预提取的车辆 ID，持久化到 VehicleId 索引列。</summary>
+    public string? VehicleId { get; init; }
 }
 
 public interface ILogSink

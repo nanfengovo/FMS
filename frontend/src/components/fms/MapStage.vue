@@ -34,6 +34,7 @@ import type { SearchItem } from './map/search';
 import { STATION_LABELS, drawStation, stationKindOf, stationRadius } from './map/stations';
 import type { StationKind } from './map/stations';
 import { drawBatteryRing, drawStatusBadge, drawVehicleBody, vehicleMetrics } from './map/vehicle-shape';
+import { visualVehicleStatus } from '@/utils/fms-display';
 import type { VehicleDrawContext } from './map/vehicle-shape';
 
 const themeStore = useThemeStore();
@@ -1067,6 +1068,13 @@ interface VehicleRender {
   data: Fms.VehicleDto;
   cur: Fms.Pose2D;
   tgt: Fms.Pose2D;
+  p0: Fms.Pose2D;
+  p1: Fms.Pose2D;
+  v0: { x: number; y: number };
+  v1: { x: number; y: number };
+  packetTime: number;
+  packetInterval: number;
+  lastPacketKey: string;
   container: Container;
   laser: Graphics;
   body: Graphics;
@@ -1083,7 +1091,10 @@ interface VehicleRender {
 const vehicleSprites = new Map<string, VehicleRender>();
 
 function vehicleLabel(v: Fms.VehicleDto) {
-  return vehicleCaption(v.id, props.vehicles);
+  const base = vehicleCaption(v.id, props.vehicles || []);
+  const tagIgnore = v.ignoreResource ? ' [免占]' : '';
+  const tagOffline = v.online === false ? ' [离线]' : '';
+  return `${base}${tagIgnore}${tagOffline}`;
 }
 
 function createVehicle(v: Fms.VehicleDto): VehicleRender {
@@ -1110,6 +1121,13 @@ function createVehicle(v: Fms.VehicleDto): VehicleRender {
     data: v,
     cur: { ...cur },
     tgt: { ...cur },
+    p0: { ...cur },
+    p1: { ...cur },
+    v0: { x: 0, y: 0 },
+    v1: { x: 0, y: 0 },
+    packetTime: performance.now() * 0.001,
+    packetInterval: 0.1,
+    lastPacketKey: '',
     container,
     laser,
     body,
@@ -1139,8 +1157,12 @@ function refreshVehicleVisual(state: VehicleRender, force = false) {
   const v = state.data;
   const ctx = drawContextFor(v);
   const key = [
-    v.status,
+    visualVehicleStatus(v),
+    v.online === false ? 0 : 1,
+    v.ignoreResource ? 1 : 0,
+    v.actionPhase || '',
     v.holdingPayload ? 1 : 0,
+    Math.round((v.liftProgress ?? 0) * 10),
     Math.round((v.batteryPercent ?? 0) / 2),
     ctx.selected ? 1 : 0,
     ctx.hovered ? 1 : 0,
@@ -1155,15 +1177,18 @@ function refreshVehicleVisual(state: VehicleRender, force = false) {
   drawStatusBadge(state.badge, v, ctx, 0);
 
   state.laser.clear();
-  if (ctx.tier >= 2 && (v.status === 'Running' || v.status === 'Avoiding')) {
+  const shown = visualVehicleStatus(v);
+  if (ctx.tier >= 2 && (shown === 'Running' || shown === 'Avoiding' || shown === 'Assigned')) {
     const m = vehicleMetrics(ctx.pxPerMeter, ctx.tier);
     state.laser.moveTo(m.length / 2, 0);
     state.laser.arc(m.length / 2, 0, 1.15 * SCALE, -Math.PI / 5, Math.PI / 5);
     state.laser.closePath();
-    state.laser.fill({ color: vehicleColor(v.status, ctx.palette.dark), alpha: 0.08 });
+    state.laser.fill({ color: vehicleColor(shown, ctx.palette.dark), alpha: 0.08 });
   }
   const text = `${vehicleLabel(v)}  ${Math.round(v.batteryPercent ?? 0)}%`;
   if (state.tag.text !== text) state.tag.text = text;
+  const res = Math.min(4, Math.max(2, curPxm() / 10));
+  if (state.tag.resolution !== res) state.tag.resolution = res;
 }
 
 function syncVehicles(vehicles: Fms.VehicleDto[]) {
@@ -1186,7 +1211,33 @@ function syncVehicles(vehicles: Fms.VehicleDto[]) {
       vehicleLayer.addChild(state.container);
     }
     state.data = v;
-    state.tgt = { x: v.pose.x * SCALE, y: -v.pose.y * SCALE, theta: -v.pose.theta };
+    const tgt = { x: v.pose.x * SCALE, y: -v.pose.y * SCALE, theta: -v.pose.theta };
+    state.tgt = tgt;
+
+    const spd = Number(v.currentSpeed ?? v.speed ?? 0);
+    const packetKey = `${v.pose.x.toFixed(3)},${v.pose.y.toFixed(3)},${Number(v.pose.theta || 0).toFixed(3)},${spd.toFixed(2)}`;
+
+    if (packetKey !== state.lastPacketKey) {
+      state.lastPacketKey = packetKey;
+      const now = performance.now() * 0.001;
+      if (state.packetTime > 0) {
+        const dtPacket = Math.min(0.35, Math.max(0.04, now - state.packetTime));
+        state.packetInterval = state.packetInterval * 0.6 + dtPacket * 0.4;
+      }
+      state.packetTime = now;
+      state.p0 = { ...state.cur };
+      state.p1 = { ...tgt };
+      state.v0 = { ...state.v1 };
+
+      const isBw = Boolean(v.isMovingBackward);
+      const moveSign = isBw ? -1 : 1;
+      const th = tgt.theta;
+      state.v1 = {
+        x: moveSign * spd * SCALE * Math.cos(th),
+        y: moveSign * spd * SCALE * Math.sin(th)
+      };
+    }
+
     refreshVehicleVisual(state);
   }
 }
@@ -1195,34 +1246,65 @@ const TRAIL_STEP2 = 6 * 6;
 const TRAIL_MAX = 150;
 
 function updateVehicleMotion(deltaFrames: number) {
-  const lerp = Math.min(1, deltaFrames * 0.2);
+  const now = performance.now() * 0.001;
   const rot = camera.rotation;
   for (const state of vehicleSprites.values()) {
-    const cur = state.cur;
-    const tgt = state.tgt;
-    const jump = Math.hypot(tgt.x - cur.x, tgt.y - cur.y);
-    if (jump > 400) {
-      cur.x = tgt.x;
-      cur.y = tgt.y;
-      cur.theta = tgt.theta;
-      state.trail.length = 0;
-    } else {
-      cur.x += (tgt.x - cur.x) * lerp;
-      cur.y += (tgt.y - cur.y) * lerp;
-      cur.theta += shortestAngle(cur.theta, tgt.theta) * lerp;
-    }
-    state.container.position.set(cur.x, cur.y);
-    state.container.rotation = cur.theta;
-    state.upright.rotation = -(cur.theta + rot);
+    const elapsed = Math.max(0, now - state.packetTime);
+    const interval = Math.max(0.04, state.packetInterval);
+    const s = Math.min(1.0, elapsed / interval);
 
-    const dx = cur.x - state.lastTx;
-    const dy = cur.y - state.lastTy;
+    // 三次 Hermite 样条微插值
+    const s2 = s * s;
+    const s3 = s2 * s;
+    const h00 = 2 * s3 - 3 * s2 + 1;
+    const h10 = s3 - 2 * s2 + s;
+    const h01 = -2 * s3 + 3 * s2;
+    const h11 = s3 - s2;
+
+    let curX = h00 * state.p0.x + h10 * (interval * state.v0.x) + h01 * state.p1.x + h11 * (interval * state.v1.x);
+    let curY = h00 * state.p0.y + h10 * (interval * state.v0.y) + h01 * state.p1.y + h11 * (interval * state.v1.y);
+
+    if (elapsed > interval) {
+      const over = elapsed - interval;
+      const decay = Math.exp(-over / 0.35);
+      curX += state.v1.x * over * decay;
+      curY += state.v1.y * over * decay;
+    }
+
+    const jump = Math.hypot(state.tgt.x - curX, state.tgt.y - curY);
+    if (jump > 400) {
+      curX = state.tgt.x;
+      curY = state.tgt.y;
+      state.p0 = { ...state.tgt };
+      state.p1 = { ...state.tgt };
+      state.v0 = { x: 0, y: 0 };
+      state.v1 = { x: 0, y: 0 };
+      state.trail.length = 0;
+    }
+
+    const angleDiff = shortestAngle(state.p0.theta, state.p1.theta);
+    const curTheta = state.p0.theta + (3 * s2 - 2 * s3) * angleDiff;
+
+    state.cur.x = curX;
+    state.cur.y = curY;
+    state.cur.theta = curTheta;
+
+    state.container.position.set(curX, curY);
+    state.container.rotation = curTheta;
+    state.upright.rotation = -(curTheta + rot);
+    const shown = visualVehicleStatus(state.data);
+    if (shown === 'Error' || shown === 'Fault' || shown === 'Estop' || shown === 'Avoiding' || shown === 'Charging') {
+      drawStatusBadge(state.badge, state.data, drawContextFor(state.data), overlayPhase);
+    }
+
+    const dx = curX - state.lastTx;
+    const dy = curY - state.lastTy;
     if (dx * dx + dy * dy > TRAIL_STEP2) {
       if (dx * dx + dy * dy > 120 * 120) state.trail.length = 0;
-      state.trail.push(cur.x, cur.y);
+      state.trail.push(curX, curY);
       if (state.trail.length > TRAIL_MAX * 2) state.trail.splice(0, 2);
-      state.lastTx = cur.x;
-      state.lastTy = cur.y;
+      state.lastTx = curX;
+      state.lastTy = curY;
     }
   }
 }

@@ -25,19 +25,24 @@ public class ModbusTcpMaster : IDisposable
         await _lock.WaitAsync(ct);
         try
         {
-            if (IsConnected) return;
-            DisposeClient();
-
-            _tcpClient = new TcpClient();
-            using var timeoutCts = new CancellationTokenSource(timeoutMs);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
-            await _tcpClient.ConnectAsync(_host, _port, linkedCts.Token);
-            _stream = _tcpClient.GetStream();
+            await ConnectInternalAsync(timeoutMs, ct);
         }
         finally
         {
             _lock.Release();
         }
+    }
+
+    private async Task ConnectInternalAsync(int timeoutMs, CancellationToken ct)
+    {
+        if (IsConnected && _stream != null) return;
+        DisposeClient();
+
+        _tcpClient = new TcpClient();
+        using var timeoutCts = new CancellationTokenSource(timeoutMs);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        await _tcpClient.ConnectAsync(_host, _port, linkedCts.Token);
+        _stream = _tcpClient.GetStream();
     }
 
     public async Task<bool[]> ReadCoilsAsync(byte unitId, ushort startAddress, ushort count, CancellationToken ct = default)
@@ -105,7 +110,7 @@ public class ModbusTcpMaster : IDisposable
         {
             if (!IsConnected || _stream == null)
             {
-                await ConnectAsync(3000, ct);
+                await ConnectInternalAsync(3000, ct);
             }
 
             ushort txId = unchecked(++_transactionId);

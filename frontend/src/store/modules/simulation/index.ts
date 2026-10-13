@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { fmsApi } from '@/service/api/fms';
 import { signalRService } from '@/service/socket/signalr';
+import { isVehicleOnline } from '@/utils/fms-display';
 
 export const useSimulationStore = defineStore('simulation', () => {
   const isPaused = ref(false);
@@ -21,14 +22,17 @@ export const useSimulationStore = defineStore('simulation', () => {
   });
 
   const fleetStats = computed(() => {
-    const total = vehicles.value.length;
-    const running = vehicles.value.filter(v => v.status === 'Running').length;
-    const idle = vehicles.value.filter(v => v.status === 'Idle').length;
-    const avoiding = vehicles.value.filter(v => v.status === 'Avoiding').length;
-    const waiting = vehicles.value.filter(v => v.status === 'WaitingLock').length;
-    const error = vehicles.value.filter(v => v.status === 'Error').length;
-    const charging = vehicles.value.filter(v => v.status === 'Charging').length;
-    return { total, running, idle, avoiding, waiting, error, charging };
+    const roster = vehicles.value;
+    const onlineVehicles = roster.filter(isVehicleOnline);
+    const total = roster.length;
+    const online = onlineVehicles.length;
+    const running = onlineVehicles.filter(v => v.status === 'Running').length;
+    const idle = onlineVehicles.filter(v => v.status === 'Idle').length;
+    const avoiding = onlineVehicles.filter(v => v.status === 'Avoiding').length;
+    const waiting = onlineVehicles.filter(v => v.status === 'WaitingLock').length;
+    const error = onlineVehicles.filter(v => v.status === 'Error').length;
+    const charging = onlineVehicles.filter(v => v.status === 'Charging').length;
+    return { total, online, running, idle, avoiding, waiting, error, charging };
   });
 
   function mapVehicle(v: any, prev?: Fms.VehicleDto): Fms.VehicleDto {
@@ -74,12 +78,25 @@ export const useSimulationStore = defineStore('simulation', () => {
           ? (v.assignedOrderId ?? v.currentOrderId ?? null)
           : (prev?.assignedOrderId ?? null),
       holdingPayload: v.holdingPayload ?? v.payload ?? prev?.holdingPayload ?? false,
+      payloadCarrierId: v.payloadCarrierId !== undefined ? v.payloadCarrierId : (prev?.payloadCarrierId ?? null),
+      actionPhase: v.actionPhase !== undefined ? v.actionPhase : (prev?.actionPhase ?? 'Idle'),
+      actionProgress: v.actionProgress ?? prev?.actionProgress ?? 0,
+      actionSlotIndex: v.actionSlotIndex ?? prev?.actionSlotIndex ?? -1,
+      onboardSlots: Array.isArray(v.onboardSlots) ? v.onboardSlots : (prev?.onboardSlots ?? undefined),
+      onboardSlotCount: v.onboardSlotCount ?? prev?.onboardSlotCount ?? 8,
+      liftProgress: v.liftProgress ?? prev?.liftProgress ?? 0,
+      cargoType: v.cargoType ?? prev?.cargoType ?? null,
+      currentPathId: v.currentPathId !== undefined ? v.currentPathId : (prev?.currentPathId ?? null),
+      isEstop: v.isEstop ?? prev?.isEstop ?? false,
+      isPaused: v.isPaused ?? prev?.isPaused ?? false,
       driveType: v.driveType ?? prev?.driveType ?? 'Differential',
       avoidance: v.avoidance ?? prev?.avoidance ?? 'None',
       blockedBy: v.blockedBy !== undefined ? v.blockedBy : (prev?.blockedBy ?? null),
       isEnabled: v.isEnabled !== undefined ? v.isEnabled : (prev?.isEnabled ?? true),
       isOnline: v.isOnline !== undefined ? v.isOnline : (prev?.isOnline ?? true),
       presenceOnline: v.presenceOnline !== undefined ? v.presenceOnline : (prev?.presenceOnline ?? true),
+      ignoreResource: v.ignoreResource !== undefined ? v.ignoreResource : (v.ignoreResourceReservation !== undefined ? v.ignoreResourceReservation : (prev?.ignoreResource ?? false)),
+      ignoreResourceReservation: v.ignoreResourceReservation !== undefined ? v.ignoreResourceReservation : (v.ignoreResource !== undefined ? v.ignoreResource : (prev?.ignoreResourceReservation ?? false)),
       offlineReason: v.offlineReason !== undefined ? v.offlineReason : (prev?.offlineReason ?? null),
       lastHeartbeatUtc: v.lastHeartbeatUtc ?? v.lastTelemetryUtc ?? prev?.lastHeartbeatUtc ?? null,
       lastTelemetryUtc: v.lastTelemetryUtc ?? v.lastHeartbeatUtc ?? prev?.lastTelemetryUtc ?? null,

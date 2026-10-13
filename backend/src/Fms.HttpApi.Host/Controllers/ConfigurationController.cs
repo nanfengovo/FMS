@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using Fms.Domain.Identity;
 using Fms.HttpApi.Host.Authorization;
+using Fms.Application;
 using Fms.Application.Logging;
 using Fms.Application.Rcs;
 using Microsoft.AspNetCore.Authorization;
@@ -14,11 +15,16 @@ public class ConfigurationController : ControllerBase
 {
     private readonly RcsConfigurationService _configService;
     private readonly IAuditLogService _auditLogService;
+    private readonly FmsAppService _fmsAppService;
 
-    public ConfigurationController(RcsConfigurationService configService, IAuditLogService auditLogService)
+    public ConfigurationController(
+        RcsConfigurationService configService,
+        IAuditLogService auditLogService,
+        FmsAppService fmsAppService)
     {
         _configService = configService;
         _auditLogService = auditLogService;
+        _fmsAppService = fmsAppService;
     }
 
     /// <summary>
@@ -191,6 +197,7 @@ public class ConfigurationController : ControllerBase
 
     /// <summary>
     /// 切换激活的 RCS 协议配置 (Standard, SITE-A, SITE-B, SITE-C-MT, SITE-D, 等)
+    /// 同步回调/推送地址，并可选加载地图包。
     /// </summary>
     [Authorize]
     [RequiresPermission(FmsPermissions.System)]
@@ -202,9 +209,38 @@ public class ConfigurationController : ControllerBase
             return BadRequest(new { code = "4000", msg = "profileId 不能为空" });
         }
 
-        var active = _configService.SetActiveProfile(dto.ProfileId);
-        _auditLogService.Log("Admin", "UPDATE_CONFIG", "RcsProfile", $"切换激活 RCS 协议配置为: {active.Name} ({active.Id})");
-        return Ok(new { code = "0000", msg = $"已成功切换为 {active.Name}", data = active });
+        var result = _fmsAppService.ActivateRcsProfile(dto.ProfileId, loadMapPack: dto.LoadMapPack ?? true);
+        _auditLogService.Log("Admin", "UPDATE_CONFIG", "RcsProfile", $"切换激活 RCS 协议配置为: {dto.ProfileId}");
+        return Ok(new
+        {
+            code = "0000",
+            msg = $"已成功切换为 {_configService.ActiveProfile.Name}",
+            data = _configService.ActiveProfile,
+            activation = result
+        });
+    }
+
+    /// <summary>
+    /// 专用于闭环联调：激活 Profile + 加载地图包（与 profiles/active 等价，语义更明确）。
+    /// </summary>
+    [Authorize]
+    [RequiresPermission(FmsPermissions.System)]
+    [HttpPost("rcs/activate-profile")]
+    public IActionResult ActivateRcsProfile([FromBody] SetActiveProfileDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.ProfileId))
+        {
+            return BadRequest(new { code = "4000", msg = "profileId 不能为空" });
+        }
+
+        var result = _fmsAppService.ActivateRcsProfile(dto.ProfileId, loadMapPack: dto.LoadMapPack ?? true);
+        return Ok(new
+        {
+            code = "0000",
+            msg = "ok",
+            data = _configService.ActiveProfile,
+            activation = result
+        });
     }
 
     /// <summary>
@@ -228,5 +264,5 @@ public class ConfigurationController : ControllerBase
     public record UpdateCustomSetDto(string Ip, int Port, Dictionary<string, string>? Urls);
     public record UpdatePushConfigXmlDto(string Server, int Port, bool Enable, string Url);
     public record TestEndpointDto(string Key, string Path, int TimeoutMs = 3000);
-    public record SetActiveProfileDto(string ProfileId);
+    public record SetActiveProfileDto(string ProfileId, bool? LoadMapPack = true);
 }

@@ -1,0 +1,12 @@
+{
+  "id": "site-a",
+  "name": "SITE-A Crystal Fab closed-loop pack",
+  "usePresetBenchmark": true,
+  "nodeAliases": {
+    "22": "WB-01",
+    "23": "STK-01",
+    "15": "JUNCT-C",
+    "1": "PARK-01",
+    "2": "PARK-02"
+  }
+}

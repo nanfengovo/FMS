@@ -134,9 +134,16 @@ function zoomLod() {
   return 3;
 }
 
+/** 同一 LOD 内继续放大时也重采样曲线和线宽，避免几何被拉伸成锯齿。 */
+function scaleBucket() {
+  return Math.round(Math.log(viewScale()) / Math.log(1.12));
+}
+
 let staticTimer = 0;
 let drawnLod = -1;
+let drawnBucket = -1;
 let labelsDirty = false;
+let markScale = 1;
 
 interface NodeLabelState {
   holder: Container;
@@ -153,18 +160,30 @@ function scheduleStaticRebuild() {
 function flushStaticRebuild() {
   if (!worldContainer) return;
   const lod = zoomLod();
-  if (lod === drawnLod) return;
+  const bucket = scaleBucket();
+  if (lod === drawnLod && bucket === drawnBucket) return;
   renderStaticMap();
   drawnLod = lod;
+  drawnBucket = bucket;
   labelsDirty = true;
+}
+
+function syncMarkScale() {
+  if (!nodeLayer) return;
+  const next = 1 / viewScale();
+  if (Math.abs(next - markScale) < Math.max(1e-4, markScale * 0.012)) return;
+  markScale = next;
+  for (const child of nodeLayer.children) child.scale.set(next);
 }
 
 function invalidateStatic() {
   drawnLod = -1;
+  drawnBucket = -1;
   window.clearTimeout(staticTimer);
   if (worldContainer) {
     renderStaticMap();
     drawnLod = zoomLod();
+    drawnBucket = scaleBucket();
     labelsDirty = true;
   }
 }
@@ -179,6 +198,13 @@ function clearNodeLabels() {
 interface VehicleRenderState {
   currentPose: Fms.Pose2D;
   targetPose: Fms.Pose2D;
+  p0: Fms.Pose2D;
+  p1: Fms.Pose2D;
+  v0: { x: number; y: number };
+  v1: { x: number; y: number };
+  packetTime: number;
+  packetInterval: number;
+  lastPacketKey: string;
   container: Container;
   graphics: Graphics;
   label: Text;
@@ -188,6 +214,7 @@ interface VehicleRenderState {
 const vehicleSprites = new Map<string, VehicleRenderState>();
 
 let isDragging = false;
+let pointerOnMarker = false;
 let dragStartPointer = { x: 0, y: 0 };
 let dragStartWorld = { x: 0, y: 0 };
 let userMoved = false;
@@ -203,7 +230,7 @@ onMounted(async () => {
     resizeTo: canvasContainerRef.value,
     antialias: true,
     backgroundColor: initialBg,
-    resolution: Math.max(2, window.devicePixelRatio || 1),
+    resolution: Math.min(3, Math.max(2, window.devicePixelRatio || 1)),
     autoDensity: true,
     powerPreference: 'high-performance'
   });
@@ -246,6 +273,7 @@ onMounted(async () => {
   if (props.graph) {
     renderStaticMap();
     drawnLod = zoomLod();
+    drawnBucket = scaleBucket();
     fitToScreen();
   }
 
@@ -259,6 +287,7 @@ onMounted(async () => {
     updateVehicleAnimation(ticker.deltaTime);
     updateFollowCamera();
     drawTaskOverlay(ticker.deltaTime);
+    syncMarkScale();
     if (labelsDirty) updateNodeLabels();
   });
 });
@@ -293,9 +322,10 @@ watch(
 );
 
 watch(
-  () => props.selectedNodeId,
+  () => [props.selectedNodeId, props.selectedPathId],
   () => {
     labelsDirty = true;
+    invalidateStatic();
   }
 );
 
@@ -389,8 +419,13 @@ function setupEvents() {
     }
   });
 
-  window.addEventListener('pointerup', () => {
+  window.addEventListener('pointerup', (e: PointerEvent) => {
+    const dx = e.clientX - dragStartPointer.x;
+    const dy = e.clientY - dragStartPointer.y;
+    const click = isDragging && dx * dx + dy * dy <= 25 && e.target === canvas;
     isDragging = false;
+    if (click && !pointerOnMarker) pickPathAtCursor(e);
+    pointerOnMarker = false;
   });
 
   canvas.addEventListener(
@@ -652,61 +687,73 @@ function renderStaticMap() {
       y2 = -path.controlPoints[1].y * SCALE;
     }
 
-    const samples = isCurve ? sampleBezier(x0, y0, x1, y1, x2, y2, x3, y3, 18) : [{ x: x0, y: y0 }, { x: x3, y: y3 }];
+    const curveSteps = isCurve ? Math.min(80, Math.max(16, Math.ceil(chord / 7))) : 1;
+    const samples = isCurve ? sampleBezier(x0, y0, x1, y1, x2, y2, x3, y3, curveSteps) : [{ x: x0, y: y0 }, { x: x3, y: y3 }];
     const roadWidth = path.roadWidth && path.roadWidth > 0 ? path.roadWidth : 1.2;
-    if (roadWidth * pxPerMeter >= 7) {
+    const close = pxPerMeter >= 22;
+    if (roadWidth * pxPerMeter >= 18) {
       const edges = offsetPolyline(samples, (roadWidth * SCALE) / 2);
-      strokePolyline(pathLayer, edges.left, { width: ink(1), color: edgeColor, alpha: 1 });
-      strokePolyline(pathLayer, edges.right, { width: ink(1), color: edgeColor, alpha: 1 });
+      strokePolyline(pathLayer, edges.left, { width: ink(close ? 1.35 : 1), color: edgeColor, alpha: 1, cap: 'round' });
+      strokePolyline(pathLayer, edges.right, { width: ink(close ? 1.35 : 1), color: edgeColor, alpha: 1, cap: 'round' });
     }
 
     strokePolyline(pathLayer, samples, {
-      width: ink(selected ? 2 : 1.15),
+      width: ink(selected ? 2.4 : close ? 1.6 : 1.15),
       color: pathColor,
       alpha: 1,
-      cap: 'butt'
+      cap: 'round'
     });
 
-    if (showArrows(vis.arrows, chord)) {
-      const mid = samples[Math.floor(samples.length / 2)];
-      const prev = samples[Math.max(0, Math.floor(samples.length / 2) - 1)];
-      const angle = Math.atan2(mid.y - prev.y, mid.x - prev.x);
-      drawArrowHead(pathLayer, mid.x, mid.y, path.direction === 'backward' ? angle + Math.PI : angle, pathColor);
+    const travel = pathTravel(path);
+    if (selected || showArrows(vis.arrows, chord)) {
+      if (travel.forward) drawPathArrows(samples, selected ? 0xea580c : pathColor, false);
+      if (travel.backward) drawPathArrows(samples, selected ? 0x7c3aed : pathColor, true);
     }
   }
 
   if (vis.nodes) {
-    for (const node of graph.nodes) {
+    const detailed = pxPerMeter >= 24;
+    const markPx = detailed ? 8 : pxPerMeter >= 12 ? 5.2 : 3.6;
+    const slotWorld = ink(markPx * 2.6);
+    const rank = (kind: string, id: string) =>
+      id === props.selectedNodeId ? 0 : kind === 'charge' ? 1 : kind === 'job' ? 2 : kind === 'park' ? 3 : 4;
+    const ordered = [...graph.nodes].sort((a, b) => rank(stationKind(a), a.id) - rank(stationKind(b), b.id));
+    for (const node of ordered) {
       const selected = props.selectedNodeId === node.id;
       const kind = stationKind(node);
       const nx = node.x * SCALE;
       const ny = -node.y * SCALE;
-      const nodeContainer = new Container();
-      nodeContainer.position.set(nx, ny);
-      nodeContainer.eventMode = 'static';
-      nodeContainer.cursor = 'pointer';
-      nodeContainer.hitArea = new Circle(0, 0, ink(8));
-      nodeContainer.on('pointerdown', event => {
-        event.stopPropagation();
-        emit('select-node', node.id);
-      });
-
       const landmark = kind === 'job' || kind === 'charge' || kind === 'park';
       const drawMark = landmark || selected || showWayMarks;
-      if (drawMark) {
-        const slot = `${Math.round(nx / ink(6))}:${Math.round(ny / ink(6))}`;
-        const crowded = !landmark && !selected && dotSlots.has(slot);
-        if (!crowded) {
-          const mark = new Graphics();
-          drawStationMark(mark, kind, selected, isDark);
-          nodeContainer.addChild(mark);
-          dotSlots.add(slot);
-        }
+      const slot = `${Math.round(nx / slotWorld)}:${Math.round(ny / slotWorld)}`;
+      const crowded = !selected && dotSlots.has(slot);
+      if (drawMark && !crowded) dotSlots.add(slot);
+
+      const nodeContainer = new Container();
+      nodeContainer.position.set(nx, ny);
+      nodeContainer.scale.set(1 / viewScale());
+      const interactive = (drawMark && !crowded) || selected;
+      nodeContainer.eventMode = interactive ? 'static' : 'none';
+      nodeContainer.cursor = interactive ? 'pointer' : 'default';
+      if (interactive) nodeContainer.hitArea = new Circle(0, 0, 22);
+      nodeContainer.on('pointerdown', event => {
+        event.stopPropagation();
+        pointerOnMarker = true;
+        emit('select-node', node.id);
+        emit('select-path', null);
+      });
+
+      if (drawMark && !crowded) {
+        const mark = new Graphics();
+        drawStationMark(mark, kind, selected, isDark, detailed ? markPx : markPx, detailed);
+        nodeContainer.addChild(mark);
       }
+      if (selected) nodeContainer.addChild(headingMark(node.headingDeg || 0));
 
       nodeLayer.addChild(nodeContainer);
     }
   }
+  markScale = 1 / viewScale();
 }
 
 function showArrows(enabled: boolean | undefined, chord: number) {
@@ -749,7 +796,7 @@ function strokePolyline(
   style: { width: number; color: number; alpha: number; cap?: 'butt' | 'round' }
 ) {
   if (points.length < 2) return;
-  graphics.setStrokeStyle({ cap: 'butt', join: 'miter', ...style });
+  graphics.setStrokeStyle({ cap: style.cap || 'round', join: 'round', ...style });
   graphics.moveTo(points[0].x, points[0].y);
   for (let i = 1; i < points.length; i += 1) graphics.lineTo(points[i].x, points[i].y);
   graphics.stroke();
@@ -766,11 +813,11 @@ function makeNodeLabel(node: { id: string; name?: string }, isDark: boolean): No
     text: nodeCaptionText(node),
     style: new TextStyle({
       fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-      fontSize: 11,
+      fontSize: 12,
       fill: isDark ? 0xe8eef4 : 0x1c2834,
-      fontWeight: '500'
+      fontWeight: '600'
     }),
-    resolution: Math.max(2, window.devicePixelRatio || 1)
+    resolution: Math.min(4, Math.max(2, (window.devicePixelRatio || 1) * 2))
   });
   label.anchor.set(0, 0.5);
   label.position.set(5, 0);
@@ -869,34 +916,160 @@ function claimLabelSlot(slots: Set<string>, x: number, y: number, force: boolean
   return true;
 }
 
-function drawStationMark(g: Graphics, kind: string, selected: boolean, isDark: boolean) {
+function drawStationMark(g: Graphics, kind: string, selected: boolean, isDark: boolean, radiusPx: number, detailed: boolean) {
   const stroke = isDark ? 0xe7eef5 : 0xffffff;
-  const radius = ink(kind === 'way' ? 2.2 : 4.5);
+  const radius = kind === 'way' ? Math.min(3.2, radiusPx * 0.62) : radiusPx;
   if (selected) {
-    g.circle(0, 0, radius + ink(3.5));
-    g.stroke({ width: ink(1.25), color: 0xb45309, alpha: 1 });
+    g.circle(0, 0, radius + 4);
+    g.stroke({ width: 1.5, color: 0xb45309, alpha: 1 });
   }
 
   if (kind === 'job') {
     const side = radius * 1.7;
-    g.rect(-side / 2, -side / 2, side, side);
+    g.roundRect(-side / 2, -side / 2, side, side, 1.2);
   } else if (kind === 'park') {
+    const tip = radius * 1.12;
     g.poly([
-      { x: 0, y: -radius },
-      { x: radius, y: 0 },
-      { x: 0, y: radius },
-      { x: -radius, y: 0 }
+      { x: 0, y: -tip },
+      { x: tip, y: 0 },
+      { x: 0, y: tip },
+      { x: -tip, y: 0 }
     ]);
   } else {
     g.circle(0, 0, radius);
   }
 
   const fill =
-    kind === 'charge' ? 0xb45309 : kind === 'job' ? 0x1d4e89 : kind === 'park' ? 0x0f766e : kind === 'mark' || kind === 'named' ? 0x44403c : 0x64748b;
+    kind === 'charge' ? 0xb45309 : kind === 'job' ? 0x1d4e89 : kind === 'park' ? 0x0f766e : 0x64748b;
   g.fill({ color: fill, alpha: 1 });
-  if (kind !== 'way') {
-    g.stroke({ width: ink(1), color: stroke, alpha: 0.9 });
+  if (kind !== 'way' && detailed) {
+    g.stroke({ width: 1.2, color: stroke, alpha: 0.95, join: 'round' });
+    const inner = radius * 0.38;
+    if (kind === 'park') {
+      g.poly([
+        { x: 0, y: -inner },
+        { x: inner, y: 0 },
+        { x: 0, y: inner },
+        { x: -inner, y: 0 }
+      ]);
+    } else if (kind === 'job') {
+      g.roundRect(-inner, -inner, inner * 2, inner * 2, 0.6);
+    } else {
+      g.circle(0, 0, inner);
+    }
+    g.stroke({ width: 1, color: stroke, alpha: 0.8 });
   }
+}
+
+function pathTravel(path: Fms.MapPathDto) {
+  const back = String(path.direction || '').toLowerCase() === 'backward';
+  const both = Boolean(path.isBidirectional || path.bidirectional);
+  return { forward: both || !back, backward: both || back };
+}
+
+function drawPathArrows(samples: Array<{ x: number; y: number }>, color: number, reverse: boolean) {
+  if (!pathLayer || samples.length < 2) return;
+  const step = ink(42);
+  let cursor = step * 0.55;
+  for (let i = 1; i < samples.length; i += 1) {
+    const a = samples[i - 1];
+    const b = samples[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const seg = Math.hypot(dx, dy);
+    if (seg < 1) continue;
+    while (cursor <= seg) {
+      const t = cursor / seg;
+      let angle = Math.atan2(dy, dx);
+      if (reverse) angle += Math.PI;
+      const ox = reverse ? (-dy / seg) * ink(4) : 0;
+      const oy = reverse ? (dx / seg) * ink(4) : 0;
+      drawArrowHead(pathLayer, a.x + dx * t + ox, a.y + dy * t + oy, angle, color);
+      cursor += step;
+    }
+    cursor -= seg;
+  }
+}
+
+function headingMark(headingDeg: number) {
+  const g = new Graphics();
+  const rad = -(headingDeg * Math.PI) / 180;
+  const len = 22;
+  g.moveTo(8 * Math.cos(rad), 8 * Math.sin(rad));
+  g.lineTo(len * Math.cos(rad), len * Math.sin(rad));
+  g.stroke({ width: 2, color: 0xb45309, cap: 'round' });
+  const tipX = len * Math.cos(rad);
+  const tipY = len * Math.sin(rad);
+  g.poly([
+    { x: tipX, y: tipY },
+    { x: tipX - 7 * Math.cos(rad - 0.45), y: tipY - 7 * Math.sin(rad - 0.45) },
+    { x: tipX - 7 * Math.cos(rad + 0.45), y: tipY - 7 * Math.sin(rad + 0.45) }
+  ]);
+  g.fill({ color: 0xb45309 });
+  return g;
+}
+
+function pickPathAtCursor(event: PointerEvent) {
+  const graph = props.graph;
+  if (!graph?.paths?.length || !app || !worldContainer) {
+    emit('select-path', null);
+    return;
+  }
+  const rect = app.canvas.getBoundingClientRect();
+  const world = {
+    x: (event.clientX - rect.left - worldContainer.position.x) / (SCALE * worldContainer.scale.x),
+    y: -(event.clientY - rect.top - worldContainer.position.y) / (SCALE * worldContainer.scale.y)
+  };
+  const threshold = Math.max(0.6, 28 / (SCALE * viewScale()));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  let best: string | null = null;
+  let bestD = threshold;
+  for (const path of graph.paths) {
+    const start = nodes.get(path.startNodeId);
+    const end = nodes.get(path.endNodeId);
+    if (!start || !end) continue;
+    const pts = pathPoints(path, start, end);
+    const distance = distanceToPolyline(world.x, world.y, pts);
+    if (distance < bestD) {
+      bestD = distance;
+      best = path.id;
+    }
+  }
+  emit('select-path', best);
+  emit('select-node', null);
+}
+
+function pathPoints(path: Fms.MapPathDto, start: Fms.MapNodeDto, end: Fms.MapNodeDto) {
+  if (path.pathType === 'CubicBezier' && path.controlPoints && path.controlPoints.length >= 2) {
+    const steps = 16;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const u = 1 - t;
+      const c0 = path.controlPoints[0];
+      const c1 = path.controlPoints[1];
+      pts.push({
+        x: u * u * u * start.x + 3 * u * u * t * c0.x + 3 * u * t * t * c1.x + t * t * t * end.x,
+        y: u * u * u * start.y + 3 * u * u * t * c0.y + 3 * u * t * t * c1.y + t * t * t * end.y
+      });
+    }
+    return pts;
+  }
+  return [{ x: start.x, y: start.y }, { x: end.x, y: end.y }];
+}
+
+function distanceToPolyline(x: number, y: number, pts: Array<{ x: number; y: number }>) {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 < 1e-8 ? 0 : Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / len2));
+    best = Math.min(best, Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)));
+  }
+  return best;
 }
 
 function drawArrowHead(g: Graphics, x: number, y: number, angle: number, color: number) {
@@ -931,11 +1104,36 @@ function syncVehicles(vehicles: Fms.VehicleDto[]) {
       vehicleLayer.addChild(state.container);
     }
 
-    state.targetPose = {
+    const targetPose = {
       x: v.pose.x * SCALE,
       y: -v.pose.y * SCALE,
       theta: -v.pose.theta
     };
+    state.targetPose = targetPose;
+
+    const spd = Number(v.currentSpeed ?? v.speed ?? 0);
+    const packetKey = `${v.pose.x.toFixed(3)},${v.pose.y.toFixed(3)},${Number(v.pose.theta || 0).toFixed(3)},${spd.toFixed(2)}`;
+
+    if (packetKey !== state.lastPacketKey) {
+      state.lastPacketKey = packetKey;
+      const now = performance.now() * 0.001;
+      if (state.packetTime > 0) {
+        const dtPacket = Math.min(0.35, Math.max(0.04, now - state.packetTime));
+        state.packetInterval = state.packetInterval * 0.6 + dtPacket * 0.4;
+      }
+      state.packetTime = now;
+      state.p0 = { ...state.currentPose };
+      state.p1 = { ...targetPose };
+      state.v0 = { ...state.v1 };
+
+      const isBw = Boolean(v.isMovingBackward);
+      const moveSign = isBw ? -1 : 1;
+      const th = targetPose.theta;
+      state.v1 = {
+        x: moveSign * spd * SCALE * Math.cos(th),
+        y: moveSign * spd * SCALE * Math.sin(th)
+      };
+    }
 
     updateVehicleVisuals(state, v);
   }
@@ -947,6 +1145,7 @@ function createVehicleSprite(v: Fms.VehicleDto): VehicleRenderState {
   container.cursor = 'pointer';
   container.on('pointerdown', e => {
     e.stopPropagation();
+    pointerOnMarker = true;
     emit('select-vehicle', v.id);
   });
 
@@ -984,6 +1183,13 @@ function createVehicleSprite(v: Fms.VehicleDto): VehicleRenderState {
   return {
     currentPose: { ...initPose },
     targetPose: { ...initPose },
+    p0: { ...initPose },
+    p1: { ...initPose },
+    v0: { x: 0, y: 0 },
+    v1: { x: 0, y: 0 },
+    packetTime: performance.now() * 0.001,
+    packetInterval: 0.1,
+    lastPacketKey: '',
     container,
     graphics,
     label,
@@ -1029,31 +1235,49 @@ function updateVehicleVisuals(state: VehicleRenderState, v: Fms.VehicleDto) {
       break;
   }
 
-  g.roundRect(-length / 2, -width / 2, length - nose, width, 0.05 * SCALE);
-  g.fill({ color: chassisColor, alpha: 1 });
-  g.poly([
+  const online = v.isEnabled !== false && v.presenceOnline !== false && v.isOnline !== false;
+  state.container.alpha = online ? 1.0 : 0.65;
+  const body = [
+    { x: -length / 2, y: -width / 2 },
     { x: length / 2 - nose, y: -width / 2 },
     { x: length / 2, y: 0 },
-    { x: length / 2 - nose, y: width / 2 }
-  ]);
-  g.fill({ color: chassisColor, alpha: 1 });
+    { x: length / 2 - nose, y: width / 2 },
+    { x: -length / 2, y: width / 2 },
+    { x: -length / 2, y: -width / 2 }
+  ];
+  if (online) {
+    g.roundRect(-length / 2, -width / 2, length - nose, width, 0.05 * SCALE);
+    g.fill({ color: chassisColor, alpha: 1 });
+    g.poly([
+      { x: length / 2 - nose, y: -width / 2 },
+      { x: length / 2, y: 0 },
+      { x: length / 2 - nose, y: width / 2 }
+    ]);
+    g.fill({ color: chassisColor, alpha: 1 });
 
-  const wheelW = 0.07 * SCALE;
-  const wheelL = 0.22 * SCALE;
-  const wheelX = -0.08 * SCALE;
-  g.rect(wheelX, -width / 2 - wheelW * 0.35, wheelL, wheelW);
-  g.rect(wheelX, width / 2 - wheelW * 0.65, wheelL, wheelW);
-  g.fill({ color: 0x1c1917, alpha: 1 });
+    const wheelW = 0.07 * SCALE;
+    const wheelL = 0.22 * SCALE;
+    const wheelX = -0.08 * SCALE;
+    g.rect(wheelX, -width / 2 - wheelW * 0.35, wheelL, wheelW);
+    g.rect(wheelX, width / 2 - wheelW * 0.65, wheelL, wheelW);
+    g.fill({ color: 0x1c1917, alpha: 1 });
 
-  if (v.holdingPayload) {
-    g.roundRect(-0.16 * SCALE, -0.16 * SCALE, 0.32 * SCALE, 0.32 * SCALE, 0.02 * SCALE);
-    g.fill({ color: 0xd6d3d1, alpha: 1 });
-    g.stroke({ width: 0.025 * SCALE, color: 0x44403c, alpha: 0.8 });
+    if (v.holdingPayload) {
+      g.roundRect(-0.16 * SCALE, -0.16 * SCALE, 0.32 * SCALE, 0.32 * SCALE, 0.02 * SCALE);
+      g.fill({ color: 0xd6d3d1, alpha: 1 });
+      g.stroke({ width: 0.025 * SCALE, color: 0x44403c, alpha: 0.8 });
+    }
+  } else {
+    // 离线车：半透明幽灵态填充 + 醒目虚线轮廓
+    g.poly(body);
+    g.fill({ color: chassisColor, alpha: 0.22 });
+    dashPolyline(g, body, 0.14 * SCALE, 0.09 * SCALE, 0);
+    g.stroke({ width: 0.045 * SCALE, color: chassisColor, alpha: 0.95, cap: 'round', join: 'round' });
   }
 
   const lScan = state.laserScan;
   lScan.clear();
-  if (v.status === 'Running' || v.status === 'Avoiding') {
+  if (online && (v.status === 'Running' || v.status === 'Avoiding')) {
     lScan.moveTo(length / 2, 0);
     lScan.arc(length / 2, 0, 1.15 * SCALE, -Math.PI / 5, Math.PI / 5);
     lScan.closePath();
@@ -1061,9 +1285,22 @@ function updateVehicleVisuals(state: VehicleRenderState, v: Fms.VehicleDto) {
   }
 
   state.statusBadge.clear();
+  if (v.ignoreResource) {
+    // 在线车免占资源：渲染醒目的琥珀色警示角标
+    const badgeW = 0.36 * SCALE;
+    const badgeH = 0.14 * SCALE;
+    const badgeY = -width / 2 - 0.12 * SCALE;
+    state.statusBadge.roundRect(-badgeW / 2, badgeY, badgeW, badgeH, 0.03 * SCALE);
+    state.statusBadge.fill({ color: 0xd97706, alpha: 0.95 });
+    state.statusBadge.stroke({ width: 0.015 * SCALE, color: 0xffffff, alpha: 0.9 });
+  }
+
+  const tagIgnore = v.ignoreResource ? ' [免占]' : '';
+  const tagOffline = !online ? ' [离线]' : '';
+  const baseName = v.name && v.name !== v.id ? v.name : v.id;
   state.label.text = Number.isFinite(v.batteryPercent)
-    ? `${v.name && v.name !== v.id ? v.name : v.id}  ${Math.round(v.batteryPercent)}%`
-    : `${v.name && v.name !== v.id ? v.name : v.id}`;
+    ? `${baseName}${tagIgnore}${tagOffline}  ${Math.round(v.batteryPercent)}%`
+    : `${baseName}${tagIgnore}${tagOffline}`;
 }
 
 const vehicleLabelSlots = new Set<string>();
@@ -1154,34 +1391,54 @@ function drawTaskOverlay(deltaTime: number) {
 }
 
 function updateVehicleAnimation(deltaTime: number) {
-  const lerpFactor = Math.min(1.0, deltaTime * 0.2);
+  const now = performance.now() * 0.001;
   const pxm = SCALE * viewScale();
   const boost = Math.max(1, 12 / Math.max(0.96 * pxm, 0.001));
   const showLabels = pxm >= STATION_LABEL_PX_PER_M;
   vehicleLabelSlots.clear();
 
   for (const state of vehicleSprites.values()) {
-    const cur = state.currentPose;
-    const tgt = state.targetPose;
+    const elapsed = Math.max(0, now - state.packetTime);
+    const interval = Math.max(0.04, state.packetInterval);
+    const s = Math.min(1.0, elapsed / interval);
 
-    cur.x += (tgt.x - cur.x) * lerpFactor;
-    cur.y += (tgt.y - cur.y) * lerpFactor;
+    // 三次 Hermite 样条微插值
+    const s2 = s * s;
+    const s3 = s2 * s;
+    const h00 = 2 * s3 - 3 * s2 + 1;
+    const h10 = s3 - 2 * s2 + s;
+    const h01 = -2 * s3 + 3 * s2;
+    const h11 = s3 - s2;
 
-    let angleDiff = tgt.theta - cur.theta;
-    while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
-    while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-    cur.theta += angleDiff * lerpFactor;
+    let curX = h00 * state.p0.x + h10 * (interval * state.v0.x) + h01 * state.p1.x + h11 * (interval * state.v1.x);
+    let curY = h00 * state.p0.y + h10 * (interval * state.v0.y) + h01 * state.p1.y + h11 * (interval * state.v1.y);
 
-    state.container.position.set(cur.x, cur.y);
-    state.container.rotation = cur.theta;
+    if (elapsed > interval) {
+      const over = elapsed - interval;
+      const decay = Math.exp(-over / 0.35);
+      curX += state.v1.x * over * decay;
+      curY += state.v1.y * over * decay;
+    }
+
+    let angleDiff = (state.p1.theta - state.p0.theta) % (2 * Math.PI);
+    if (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
+    if (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
+    const curTheta = state.p0.theta + (3 * s2 - 2 * s3) * angleDiff;
+
+    state.currentPose.x = curX;
+    state.currentPose.y = curY;
+    state.currentPose.theta = curTheta;
+
+    state.container.position.set(curX, curY);
+    state.container.rotation = curTheta;
     state.graphics.scale.set(boost);
     state.laserScan.scale.set(boost);
     state.statusBadge.scale.set(boost);
     state.laserScan.visible = pxm >= STATION_LABEL_PX_PER_M;
-    state.label.rotation = -cur.theta;
+    state.label.rotation = -curTheta;
     state.label.scale.set(1 / viewScale());
     state.label.position.set(0, -ink(16));
-    const slot = `${Math.round(cur.x / ink(140))}:${Math.round(cur.y / ink(20))}`;
+    const slot = `${Math.round(curX / ink(140))}:${Math.round(curY / ink(20))}`;
     const free = !vehicleLabelSlots.has(slot);
     state.label.visible = showLabels && free;
     if (state.label.visible) vehicleLabelSlots.add(slot);
@@ -1274,6 +1531,7 @@ function fitToScreen() {
   renderGrid();
   renderStaticMap();
   drawnLod = zoomLod();
+  drawnBucket = scaleBucket();
   labelsDirty = true;
 }
 

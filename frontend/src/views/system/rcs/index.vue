@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { fmsApi } from '@/service/api/fms';
 import { useMapStore } from '@/store/modules/map';
 import { useSimulationStore } from '@/store/modules/simulation';
@@ -13,6 +13,8 @@ const profiles = ref<Fms.RcsProfileDto[]>([]);
 const activeProfile = ref<Fms.RcsProfileDto | null>(null);
 const selectedProfileId = ref('standard');
 const switchingProfile = ref(false);
+const callbackTimeline = ref<Array<{ time: string; dir: string; message: string; ok: boolean }>>([]);
+let timelineTimer: ReturnType<typeof setInterval> | null = null;
 
 // Connection state
 const customIp = ref('127.0.0.1');
@@ -198,8 +200,8 @@ async function loadProfiles() {
   try {
     const res = await fmsApi.getRcsProfiles();
     if (res && res.profiles && res.profiles.length > 0) {
-      profiles.value = res.profiles;
-      activeProfile.value = res.activeProfile || res.profiles.find(p => p.isActive) || res.profiles[0];
+      profiles.value = res.profiles.map(normalizeProfile);
+      activeProfile.value = normalizeProfile(res.activeProfile || res.profiles.find(p => p.isActive) || res.profiles[0]);
       selectedProfileId.value = activeProfile.value?.id || 'standard';
       if (activeProfile.value?.defaultTaskTypePrefix) {
         testTaskType.value = `${activeProfile.value.defaultTaskTypePrefix}_01_FEED`;
@@ -210,24 +212,93 @@ async function loadProfiles() {
   }
 }
 
+function normalizeProfile(raw: any): Fms.RcsProfileDto {
+  if (!raw) return raw;
+  return {
+    id: raw.id ?? raw.Id,
+    name: raw.name ?? raw.Name,
+    description: raw.description ?? raw.Description ?? '',
+    vendor: raw.vendor ?? raw.Vendor ?? '',
+    rcsBaseUrl: raw.rcsBaseUrl ?? raw.RcsBaseUrl ?? '',
+    pushServerUrl: raw.pushServerUrl ?? raw.PushServerUrl ?? '',
+    useTypePrefixOnCallback: raw.useTypePrefixOnCallback ?? raw.UseTypePrefixOnCallback ?? false,
+    defaultTaskTypePrefix: raw.defaultTaskTypePrefix ?? raw.DefaultTaskTypePrefix ?? '',
+    optionCodeEnvelope: raw.optionCodeEnvelope ?? raw.OptionCodeEnvelope ?? 'DataNested',
+    enableRfidCallback: raw.enableRfidCallback ?? raw.EnableRfidCallback ?? false,
+    pushEnabled: raw.pushEnabled ?? raw.PushEnabled ?? true,
+    handshakeMode: raw.handshakeMode ?? raw.HandshakeMode ?? 'Sandbox',
+    alwaysRequestActionPermission: raw.alwaysRequestActionPermission ?? raw.AlwaysRequestActionPermission ?? true,
+    mapPackId: raw.mapPackId ?? raw.MapPackId ?? '',
+    nodeAliases: raw.nodeAliases ?? raw.NodeAliases ?? {},
+    defaultVehicleSerials: raw.defaultVehicleSerials ?? raw.DefaultVehicleSerials ?? [],
+    autoPermitInSimulation: raw.autoPermitInSimulation ?? raw.AutoPermitInSimulation ?? true,
+    autoRfidVerifiedInSimulation: raw.autoRfidVerifiedInSimulation ?? raw.AutoRfidVerifiedInSimulation ?? true,
+    cruiseSpeed: raw.cruiseSpeed ?? raw.CruiseSpeed ?? 1.2,
+    turningSpeed: raw.turningSpeed ?? raw.TurningSpeed ?? 0.4,
+    creepSpeed: raw.creepSpeed ?? raw.CreepSpeed ?? 0.15,
+    liftDurationSec: raw.liftDurationSec ?? raw.LiftDurationSec ?? 3,
+    passBoxDwellSec: raw.passBoxDwellSec ?? raw.PassBoxDwellSec ?? 4,
+    elevatorDwellSec: raw.elevatorDwellSec ?? raw.ElevatorDwellSec ?? 10,
+    isActive: raw.isActive ?? raw.IsActive ?? false
+  };
+}
+
 async function handleProfileSelect(profileId: string) {
   switchingProfile.value = true;
   try {
     const res = await fmsApi.setActiveRcsProfile(profileId);
     if (res.success && res.data) {
-      activeProfile.value = res.data;
-      selectedProfileId.value = res.data.id;
-      if (res.data.defaultTaskTypePrefix) {
-        testTaskType.value = `${res.data.defaultTaskTypePrefix}_01_TRANSFER`;
-        sandbox.taskType = `${res.data.defaultTaskTypePrefix}_TASK`;
+      activeProfile.value = normalizeProfile(res.data);
+      selectedProfileId.value = activeProfile.value.id;
+      if (activeProfile.value.defaultTaskTypePrefix) {
+        testTaskType.value = `${activeProfile.value.defaultTaskTypePrefix}_01_TRANSFER`;
+        sandbox.taskType = `${activeProfile.value.defaultTaskTypePrefix}_TASK`;
       }
-      saveSuccessMsg.value = `已成功激活行业配置预设: ${res.data.name} (${res.data.vendor})`;
+      // 同步回调地址展示
+      try {
+        const u = new URL(activeProfile.value.rcsBaseUrl);
+        customIp.value = u.hostname;
+        customPort.value = Number(u.port || 80);
+        pushConfig.server = u.hostname;
+        pushConfig.port = Number(u.port || 80);
+      } catch { /* ignore */ }
+      await mapStore.loadCurrentMap();
+      fillSandboxDefaults();
+      saveSuccessMsg.value = `已激活 ${activeProfile.value.name}（${activeProfile.value.handshakeMode || 'Sandbox'}），地图包已加载`;
       setTimeout(() => { saveSuccessMsg.value = ''; }, 4000);
     }
   } catch (err: any) {
     alert(`切换协议失败: ${err.message}`);
   } finally {
     switchingProfile.value = false;
+  }
+}
+
+async function setHandshakeMode(mode: 'Sandbox' | 'Connected') {
+  if (!activeProfile.value) return;
+  activeProfile.value.handshakeMode = mode;
+  if (mode === 'Connected') {
+    activeProfile.value.autoPermitInSimulation = false;
+    activeProfile.value.autoRfidVerifiedInSimulation = false;
+  } else {
+    activeProfile.value.autoPermitInSimulation = true;
+    activeProfile.value.autoRfidVerifiedInSimulation = true;
+  }
+  await saveCurrentProfile();
+}
+
+async function refreshCallbackTimeline() {
+  try {
+    const res = await fmsApi.queryLogs({ page: 1, pageSize: 30, keyword: 'dispatch' });
+    const items = (res.items || res.lines || []) as any[];
+    callbackTimeline.value = items.slice(0, 20).map((it: any) => ({
+      time: it.timestamp ? new Date(it.timestamp).toLocaleTimeString() : '--',
+      dir: String(it.category || it.source || '').toLowerCase().includes('out') ? 'OUT' : 'IN',
+      message: it.message || it.path || '',
+      ok: it.success !== false
+    }));
+  } catch {
+    /* 日志中心不可用时静默 */
   }
 }
 
@@ -434,6 +505,14 @@ onMounted(async () => {
   simStore.init().catch(() => undefined);
   if (!mapStore.currentGraph) await mapStore.loadCurrentMap();
   fillSandboxDefaults();
+  await refreshCallbackTimeline();
+  timelineTimer = setInterval(() => {
+    refreshCallbackTimeline();
+  }, 5000);
+});
+
+onUnmounted(() => {
+  if (timelineTimer) clearInterval(timelineTimer);
 });
 </script>
 
@@ -551,6 +630,54 @@ onMounted(async () => {
           </button>
         </div>
 
+        <!-- Handshake Mode -->
+        <div class="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-12px font-bold text-slate-800 dark:text-slate-200">RCS 握手模式</span>
+              <span class="rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-[10px] font-mono px-1.5 py-0.2">
+                {{ activeProfile.handshakeMode || 'Sandbox' }}
+              </span>
+            </div>
+            <p class="text-11px text-slate-500 mt-1 leading-relaxed max-w-xl">
+              Sandbox：RCS 不可达时自动放行（单机演示）。Connected：必须等真实 RCS 回 true，失败则闸住取放货工步；请把 RCS 的 TM BaseUrl 指到本机 :9999。
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              class="px-3 py-1.5 rounded-md text-11px font-semibold border"
+              :class="(activeProfile.handshakeMode || 'Sandbox') === 'Sandbox' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white dark:bg-slate-900 text-slate-600 border-slate-200'"
+              @click="setHandshakeMode('Sandbox')"
+            >
+              Sandbox
+            </button>
+            <button
+              class="px-3 py-1.5 rounded-md text-11px font-semibold border"
+              :class="activeProfile.handshakeMode === 'Connected' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white dark:bg-slate-900 text-slate-600 border-slate-200'"
+              @click="setHandshakeMode('Connected')"
+            >
+              Connected
+            </button>
+          </div>
+        </div>
+
+        <!-- Callback timeline -->
+        <div class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-12px font-bold text-slate-700 dark:text-slate-300">最近 RCS/TM 回调流水</h3>
+            <button class="text-11px text-indigo-600 hover:underline" @click="refreshCallbackTimeline">刷新</button>
+          </div>
+          <div v-if="callbackTimeline.length === 0" class="text-11px text-slate-400 py-2">暂无记录；下发任务或切换 Connected 联机后会出现。</div>
+          <ul v-else class="max-h-40 overflow-auto space-y-1 font-mono text-[11px]">
+            <li v-for="(row, idx) in callbackTimeline" :key="idx" class="flex items-start gap-2">
+              <span class="text-slate-400 shrink-0 w-16">{{ row.time }}</span>
+              <span class="shrink-0 w-8 font-bold" :class="row.dir === 'OUT' ? 'text-sky-600' : 'text-emerald-600'">{{ row.dir }}</span>
+              <span class="truncate" :class="row.ok ? 'text-slate-700 dark:text-slate-300' : 'text-rose-500'">{{ row.message }}</span>
+            </li>
+          </ul>
+          <p class="text-[10px] text-slate-400 mt-2">监控/仿真页可同屏查看车辆动画；本流水来自日志中心 dispatch 相关条目。</p>
+        </div>
+
         <!-- Capability Toggles -->
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
           <!-- Switch 1: Auto Permit Simulation -->
@@ -561,10 +688,10 @@ onMounted(async () => {
                 <span class="rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono px-1.5 py-0.2">SIM</span>
               </div>
               <p class="text-11px text-slate-500 mt-1 leading-relaxed">
-                若上位机或硬件联锁离线，系统自动模拟 0,0 动作放行，确保无硬件时全流程仿真不断流。
+                若上位机或硬件联锁离线，系统自动模拟 0,0 动作放行，确保无硬件时全流程仿真不断流。Connected 模式下会强制关闭。
               </p>
             </div>
-            <NSwitch v-model:value="activeProfile.autoPermitInSimulation" size="small" />
+            <NSwitch v-model:value="activeProfile.autoPermitInSimulation" size="small" :disabled="activeProfile.handshakeMode === 'Connected'" />
           </div>
 
           <!-- Switch 2: Auto RFID Check Simulation -->

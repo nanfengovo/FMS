@@ -35,6 +35,11 @@ export interface VehicleDto {
   currentOrderId: string | null;
   holdingPayload: boolean;
   driveType: string;
+  online?: boolean;
+  isOnline?: boolean;
+  isEnabled?: boolean;
+  ignoreResource?: boolean;
+  isMovingBackward?: boolean;
 }
 
 export interface OrderStepDto {
@@ -141,22 +146,28 @@ export interface RcsProfileDto {
   id: string;
   name: string;
   description: string;
-  vendor: string;
+  vendor?: string;
   rcsBaseUrl: string;
+  pushServerUrl?: string;
   useTypePrefixOnCallback: boolean;
-  defaultTaskTypePrefix: string;
+  defaultTaskTypePrefix?: string;
   optionCodeEnvelope: string;
   enableRfidCallback: boolean;
-  enablePassBoxInterlock: boolean;
-  enableMultiFloorElevator: boolean;
+  enablePassBoxInterlock?: boolean;
+  enableMultiFloorElevator?: boolean;
   pushEnabled: boolean;
+  handshakeMode?: 'Sandbox' | 'Connected' | string;
+  alwaysRequestActionPermission?: boolean;
+  mapPackId?: string;
+  nodeAliases?: Record<string, string>;
+  defaultVehicleSerials?: string[];
   autoPermitInSimulation: boolean;
   autoRfidVerifiedInSimulation: boolean;
   cruiseSpeed: number;
   turningSpeed: number;
   creepSpeed: number;
-  acceleration: number;
-  deceleration: number;
+  acceleration?: number;
+  deceleration?: number;
   liftDurationSec: number;
   passBoxDwellSec: number;
   elevatorDwellSec: number;

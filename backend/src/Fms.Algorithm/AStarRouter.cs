@@ -21,8 +21,23 @@ public record RouteResult(
         new(false, new(), new(), new(), 0, double.PositiveInfinity, reason, new());
 }
 
-public class AStarRouter
+public class AStarRouter : Fms.Algorithm.Routing.IRoutingAlgorithm
 {
+    public string AlgorithmName => "A* Router (Space-Time)";
+
+    List<MapNode> Fms.Algorithm.Routing.IRoutingAlgorithm.PlanRoute(TopologyGraph graph, string startNodeId, string targetNodeId, string vehicleId)
+    {
+        var res = PlanRoute(graph, startNodeId, targetNodeId);
+        if (!res.IsSuccess) return new List<MapNode>();
+        var list = new List<MapNode>();
+        foreach (var nid in res.NodeIds)
+        {
+            var node = graph.GetNode(nid);
+            if (node != null) list.Add(node);
+        }
+        return list;
+    }
+
     public readonly struct SearchState : IEquatable<SearchState>
     {
         public readonly string NodeId;
@@ -141,7 +156,7 @@ public class AStarRouter
                 var neighborNode = graph.GetNode(neighborId);
                 if (neighborNode == null || neighborNode.IsBlocked) continue;
 
-                var pts = path.Sample(0.25);
+                var pts = path.Sample(0.10);
                 if (path.FromNodeId != currentState.NodeId && path.Bidirectional)
                 {
                     pts.Reverse();
@@ -327,7 +342,7 @@ public class AStarRouter
             string fromNode = orderedNodes[i];
             string toNode = orderedNodes[i + 1];
 
-            var pts = path.Sample(0.25);
+            var pts = path.Sample(0.10);
             if (path.FromNodeId != fromNode && path.Bidirectional)
             {
                 pts.Reverse();

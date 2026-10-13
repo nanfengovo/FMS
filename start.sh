@@ -108,10 +108,12 @@ check_prerequisites() {
   if lsof -i :7890 >/dev/null 2>&1; then
     export HTTPS_PROXY="http://127.0.0.1:7890"
     export HTTP_PROXY="http://127.0.0.1:7890"
+    export NO_PROXY="localhost,127.0.0.1,::1"
     echo -e "   ${GREEN}✓ 已自动挂载本地代理 (127.0.0.1:7890)${NC} -> 保证 Google Gemini AI 高速连通"
   elif lsof -i :7897 >/dev/null 2>&1; then
     export HTTPS_PROXY="http://127.0.0.1:7897"
     export HTTP_PROXY="http://127.0.0.1:7897"
+    export NO_PROXY="localhost,127.0.0.1,::1"
     echo -e "   ${GREEN}✓ 已自动挂载本地代理 (127.0.0.1:7897)${NC} -> 保证 Google Gemini AI 高速连通"
   fi
 
@@ -274,8 +276,20 @@ start_all() {
 
   echo -e "${CYAN}🚀 [3/3] 启动前端调度大屏 (Vue 3 + Vite)...${NC}"
   if [ "$daemon_mode" = true ]; then
-    (cd "$FRONTEND_DIR" && nohup $PKG_MGR dev > "$LOG_DIR/frontend.log" 2>&1 & echo $! > "$RUN_DIR/frontend.pid")
-    FRONTEND_PID=$(cat "$RUN_DIR/frontend.pid")
+    node -e '
+      const { spawn } = require("child_process");
+      const fs = require("fs");
+      const logFd = fs.openSync(process.argv[2], "a");
+      const p = spawn("node", [process.argv[1], "--mode", "test"], {
+        cwd: process.argv[3],
+        stdio: ["ignore", logFd, logFd],
+        detached: true
+      });
+      fs.writeFileSync(process.argv[4], String(p.pid));
+      p.unref();
+    ' "$FRONTEND_DIR/node_modules/vite/bin/vite.js" "$LOG_DIR/frontend.log" "$FRONTEND_DIR" "$RUN_DIR/frontend.pid"
+    sleep 1
+    FRONTEND_PID=$(cat "$RUN_DIR/frontend.pid" 2>/dev/null || echo "")
     echo -e "   ${GREEN}✓ 前端已转入后台运行 (PID: $FRONTEND_PID，日志: .run/logs/frontend.log)${NC}"
 
     print_banner
@@ -293,8 +307,11 @@ start_all() {
     fi
   else
     # 前台模式
-    (cd "$FRONTEND_DIR" && $PKG_MGR dev > "$LOG_DIR/frontend.log" 2>&1 & echo $! > "$RUN_DIR/frontend.pid")
-    FRONTEND_PID=$(cat "$RUN_DIR/frontend.pid")
+    pushd "$FRONTEND_DIR" >/dev/null
+    $PKG_MGR dev > "$LOG_DIR/frontend.log" 2>&1 &
+    FRONTEND_PID=$!
+    echo $FRONTEND_PID > "$RUN_DIR/frontend.pid"
+    popd >/dev/null
 
     print_banner
     echo -e "${YELLOW}⚡ 当前处于前台交互模式 (日志同时记录在 .run/logs/ 中)${NC}"

@@ -93,4 +93,16 @@ public class FleetVehicleManagementTests
         Assert.False(engine.UpdateVehicleLedger("V1", homeNodeId: "L1"));
         Assert.Equal("CH-A", vehicle.HomeNodeId);
     }
+
+    [Fact]
+    public void UnregisterVehicle_RemovesFromVehicles()
+    {
+        var engine = EngineWithMap();
+        var vehicle = new VehicleAggregate("V-NEW", "V-NEW", new Pose2D(0, 0, 0));
+        engine.RegisterVehicle(vehicle);
+        Assert.True(engine.Vehicles.ContainsKey("V-NEW"));
+
+        Assert.True(engine.UnregisterVehicle("V-NEW"));
+        Assert.False(engine.Vehicles.ContainsKey("V-NEW"));
+    }
 }

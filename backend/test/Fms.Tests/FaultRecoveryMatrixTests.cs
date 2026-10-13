@@ -28,7 +28,6 @@ public class FaultRecoveryMatrixTests
 
         engine.AdvanceTick(0.1);
         Assert.True(v.IsOnline);
-
         // 模拟时间流逝 6 秒 (心跳超时阈值为 5.0 秒)
         v.LastHeartbeatUtc = engine.Clock.CurrentTimeUtc.AddSeconds(-6.0);
         engine.AdvanceTick(0.1);

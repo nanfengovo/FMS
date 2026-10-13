@@ -93,17 +93,78 @@ public class RcsConfigurationService
             target.IsActive = true;
             ActiveProfile = target;
 
-            if (Uri.TryCreate(target.RcsBaseUrl, UriKind.Absolute, out var uri))
-            {
-                CustomIp = uri.Host;
-                CustomPort = uri.Port;
-            }
-            PushEnabled = target.PushEnabled;
-
+            ApplyProfileEndpoints(target);
             SaveProfilesJson();
-            _logger?.LogInformation("[RcsConfig] Active Profile switched to {Name} ({Id})", target.Name, target.Id);
+            _logger?.LogInformation(
+                "[RcsConfig] Active Profile switched to {Name} ({Id}), Handshake={Mode}, Callback={Base}, Push={Push}",
+                target.Name, target.Id, target.HandshakeMode, BaseCustomUrl, GetStatusReportUrl());
         }
         return ActiveProfile;
+    }
+
+    /// <summary>
+    /// 将 Profile 的 RcsBaseUrl / PushServerUrl 同步到 custom.set 与 push-config.xml 内存态并落盘。
+    /// Connected 模式下禁止把回调指回本机 FMS:9999（避免打进 MockRCS）。
+    /// </summary>
+    public void ApplyProfileEndpoints(Fms.Domain.Rcs.RcsProfile profile)
+    {
+        if (Uri.TryCreate(profile.RcsBaseUrl, UriKind.Absolute, out var callbackUri))
+        {
+            if (profile.IsConnectedMode && IsLocalFmsEndpoint(callbackUri))
+            {
+                _logger?.LogWarning(
+                    "[RcsConfig] Connected 模式下回调地址 {Url} 指向本机 FMS，请改为真实 RCS 地址",
+                    profile.RcsBaseUrl);
+            }
+            else
+            {
+                CustomIp = callbackUri.Host;
+                CustomPort = callbackUri.IsDefaultPort ? (callbackUri.Scheme == "https" ? 443 : 80) : callbackUri.Port;
+            }
+        }
+
+        PushEnabled = profile.PushEnabled;
+        string pushUrl = profile.PushServerUrl;
+        if (string.IsNullOrWhiteSpace(pushUrl) && Uri.TryCreate(profile.RcsBaseUrl, UriKind.Absolute, out var baseUri))
+        {
+            pushUrl = $"{baseUri.Scheme}://{baseUri.Authority}/api/v1/dispatch/report_robot_status";
+        }
+
+        if (Uri.TryCreate(pushUrl, UriKind.Absolute, out var pushUri))
+        {
+            if (!(profile.IsConnectedMode && IsLocalFmsEndpoint(pushUri)))
+            {
+                PushServerIp = pushUri.Host;
+                PushServerPort = pushUri.IsDefaultPort ? (pushUri.Scheme == "https" ? 443 : 80) : pushUri.Port;
+                PushStatusUrl = string.IsNullOrEmpty(pushUri.AbsolutePath) || pushUri.AbsolutePath == "/"
+                    ? "/api/v1/dispatch/report_robot_status"
+                    : pushUri.AbsolutePath;
+            }
+        }
+
+        // Connected 时关闭沙箱自动放行，强制真实握手
+        if (profile.IsConnectedMode)
+        {
+            profile.AutoPermitInSimulation = false;
+            profile.AutoRfidVerifiedInSimulation = false;
+        }
+
+        try
+        {
+            SaveCustomSet(CustomIp, CustomPort);
+            SavePushConfigXml(PushServerIp, PushServerPort, PushEnabled, PushStatusUrl);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[RcsConfig] Failed to persist custom.set / push-config.xml after profile switch");
+        }
+    }
+
+    private static bool IsLocalFmsEndpoint(Uri uri)
+    {
+        bool localHost = uri.Host is "127.0.0.1" or "localhost" or "::1";
+        int port = uri.IsDefaultPort ? 80 : uri.Port;
+        return localHost && port is 9999 or 5115;
     }
 
     public void SaveProfile(Fms.Domain.Rcs.RcsProfile profile)

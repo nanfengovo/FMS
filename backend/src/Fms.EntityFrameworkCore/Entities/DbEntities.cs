@@ -40,6 +40,7 @@ public class VehicleRecord
 
     public bool IsOnline { get; set; } = true;
     public bool IsEnabled { get; set; } = true;
+    public bool IgnoreResourceReservation { get; set; } = false;
     public bool IsEstop { get; set; } = false;
 
     [MaxLength(128)]
@@ -532,6 +533,14 @@ public class LogEventRecord
     public long? DurationMs { get; set; }
 
     public bool Success { get; set; } = true;
+
+    /// <summary>任务流水号，由 LogCorrelation 提取后持久化，供索引加速查询。</summary>
+    [MaxLength(64)]
+    public string? TaskSerial { get; set; }
+
+    /// <summary>车辆 ID，由 LogCorrelation 提取后持久化，供索引加速查询。</summary>
+    [MaxLength(64)]
+    public string? VehicleId { get; set; }
 }
 
 [Table("Fms_LogWiki")]

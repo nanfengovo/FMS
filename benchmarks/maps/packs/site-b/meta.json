@@ -1,0 +1,14 @@
+{
+  "id": "site-b",
+  "name": "SITE-B e-Rack closed-loop pack",
+  "description": "默认使用内置洁净室基准图；将 RCS 数字点位映射到 STK/WB 站点。可将项目 mapinfo/xmap 放入本目录覆盖。",
+  "usePresetBenchmark": true,
+  "nodeAliases": {
+    "22": "WB-01",
+    "23": "STK-01",
+    "15": "JUNCT-C",
+    "1": "PARK-01",
+    "2": "PARK-02",
+    "69": "WB-02"
+  }
+}

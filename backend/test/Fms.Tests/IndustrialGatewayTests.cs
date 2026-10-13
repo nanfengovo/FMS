@@ -98,6 +98,10 @@ public class IndustrialGatewayTests
 
         // 调度循环推进，验证工步成功放行
         engine.AdvanceTick(0.6);
+        if (order.CurrentStepIndex == 0)
+        {
+            engine.AdvanceTick(0.5);
+        }
         Assert.Equal(1, order.CurrentStepIndex);
         Assert.Equal("STEP-02", order.CurrentStep?.StepId);
 

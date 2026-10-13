@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="pointer-events-auto flex items-center gap-4 rounded-xl border border-slate-200 bg-white/95 px-5 py-3 text-slate-800 shadow-lg backdrop-blur dark:border-cyan-500/30 dark:bg-[#0d1117]/95 dark:text-slate-100"
+    class="pointer-events-auto flex max-w-full flex-nowrap items-center gap-4 overflow-x-auto rounded-xl border border-slate-200 bg-white/95 px-5 py-3 text-slate-800 shadow-lg backdrop-blur dark:border-cyan-500/30 dark:bg-[#0d1117]/95 dark:text-slate-100"
     :class="{ 'border-cyan-400 ring-2 ring-cyan-500/20': isReplaying }"
   >
     <!-- Left: Status & Mode Badge -->
@@ -128,7 +128,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Center: Playback Controls & Scrubber Slider -->
-    <div class="flex flex-1 items-center gap-4">
+    <div class="flex min-w-[28rem] flex-1 items-center gap-4">
       <!-- Buttons -->
       <div class="flex items-center gap-1.5">
         <button

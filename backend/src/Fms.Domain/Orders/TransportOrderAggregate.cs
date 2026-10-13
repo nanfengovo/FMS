@@ -14,6 +14,8 @@ public class TransportOrderAggregate
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string OrderSerial { get; set; } = string.Empty; // task_serial (外部编号)
     public string BulkTaskType { get; set; } = "task";
+    /// <summary>同一次 task_add 批量下发的组合组号；删除组内任一子任务时整组取消。</summary>
+    public string BulkGroupId { get; set; } = string.Empty;
     public string TaskType { get; set; } = "Transport";
     public int Priority { get; set; } = 50;
     public int Succession { get; set; } = 0; // 接续号
@@ -254,6 +256,7 @@ public class TransportOrderAggregate
             step.IsSkipped = false;
             step.IsActionPermitted = false;
             step.IsRfidVerified = false;
+            step.HandshakeRequested = false;
             return true;
         }
     }

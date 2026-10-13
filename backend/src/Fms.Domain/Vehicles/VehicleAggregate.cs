@@ -14,6 +14,8 @@ public class VehicleAggregate
     public bool IsOnline { get; set; } = true;
     /// <summary>台账启用。停用后不再承接新单，在跑订单按现有语义跑完。</summary>
     public bool IsEnabled { get; set; } = true;
+    /// <summary>免除资源占用（如故障车物理移走后，系统中置为免占资源，虚拟释放拓扑占用，不影响全局规划调度）。</summary>
+    public bool IgnoreResourceReservation { get; set; } = false;
     public bool IsEstop { get; set; } = false;
     public bool IsPaused { get; set; } = false;
     public bool AutoSimulateHeartbeat { get; set; } = true;
@@ -32,10 +34,105 @@ public class VehicleAggregate
     public VehicleKinematics Kinematics { get; set; } = new();
     public BatteryBms Bms { get; set; } = new();
     public bool HoldingPayload { get; set; } = false;
+    /// <summary>最近一次装上车的载具编码（多储位时指向最后装载的那个）。</summary>
     public string? PayloadCarrierId { get; set; }
     public double LiftProgress { get; set; } = 0.0; // 0.0 (下降) ~ 1.0 (举升)
-    public string ActionPhase { get; set; } = "Idle"; // Idle, Moving, Arrived, PermitWait, LiftingUp, PuttingDown, CheckingRfid, Charging
+    public string ActionPhase { get; set; } = "Idle"; // Idle, Moving, Arrived, PermitWait, LiftingUp, PuttingDown, CheckingRfid, Charging, Waiting
     public string CargoType { get; set; } = "FOUP"; // FOUP (晶圆盒), Magazine (料盒), Tray (托盘), Carrier
+
+    /// <summary>车载旋转料架储位数（WB 上下料 AMR 方案：8 储位）。</summary>
+    public const int OnboardSlotCount = 8;
+
+    /// <summary>车载储位里的载具编码，空位为 null。与 <see cref="HoldingPayload"/> 始终保持一致。</summary>
+    public string?[] OnboardSlots { get; } = new string?[OnboardSlotCount];
+
+    /// <summary>当前取/放动作在本次工步内的进度 0~1（从开始到结束单调增长）。</summary>
+    public double ActionProgress { get; set; } = 0.0;
+
+    /// <summary>当前取/放动作的总时长（秒），与工步 DwellSec 一致。</summary>
+    public double ActionDurationSec { get; set; } = 0.0;
+
+    /// <summary>当前取/放动作涉及的车载储位下标，没有动作或没有可用储位时为 -1。</summary>
+    public int ActionSlotIndex { get; set; } = -1;
+
+    // 装载顺序（储位下标），最后一个是最近装上的
+    private readonly List<int> _loadOrder = new();
+
+    public int LoadedSlotCount => OnboardSlots.Count(s => !string.IsNullOrEmpty(s));
+
+    public int FirstEmptySlot()
+    {
+        for (int i = 0; i < OnboardSlots.Length; i++)
+        {
+            if (string.IsNullOrEmpty(OnboardSlots[i])) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>按载具编码找储位；没有匹配时退回最近装载的那个，车上没货返回 -1。</summary>
+    public int FindSlotForPlace(string? carrierId)
+    {
+        if (!string.IsNullOrEmpty(carrierId))
+        {
+            for (int i = 0; i < OnboardSlots.Length; i++)
+            {
+                if (string.Equals(OnboardSlots[i], carrierId, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+        }
+        for (int k = _loadOrder.Count - 1; k >= 0; k--)
+        {
+            if (!string.IsNullOrEmpty(OnboardSlots[_loadOrder[k]])) return _loadOrder[k];
+        }
+        return -1;
+    }
+
+    public void LoadSlot(int index, string carrierId)
+    {
+        if (index < 0 || index >= OnboardSlots.Length) return;
+        OnboardSlots[index] = carrierId;
+        _loadOrder.Remove(index);
+        _loadOrder.Add(index);
+        SyncPayloadFromSlots();
+    }
+
+    /// <summary>卸下某个储位，返回被卸下的载具编码。</summary>
+    public string? UnloadSlot(int index)
+    {
+        if (index < 0 || index >= OnboardSlots.Length) return null;
+        var carrier = OnboardSlots[index];
+        OnboardSlots[index] = null;
+        _loadOrder.Remove(index);
+        SyncPayloadFromSlots();
+        return carrier;
+    }
+
+    private void SyncPayloadFromSlots()
+    {
+        HoldingPayload = LoadedSlotCount > 0;
+        PayloadCarrierId = null;
+        for (int k = _loadOrder.Count - 1; k >= 0; k--)
+        {
+            var c = OnboardSlots[_loadOrder[k]];
+            if (!string.IsNullOrEmpty(c))
+            {
+                PayloadCarrierId = c;
+                break;
+            }
+        }
+    }
+
+    /// <summary>取/放动作结束，清掉动作进度。</summary>
+    public void FinishAction()
+    {
+        ActionProgress = 0.0;
+        ActionDurationSec = 0.0;
+        ActionSlotIndex = -1;
+        LiftProgress = HoldingPayload ? 1.0 : 0.0;
+        if (ActionPhase is "LiftingUp" or "PuttingDown" or "PermitWait" or "CheckingRfid" or "Waiting" or "Arrived")
+        {
+            ActionPhase = "Idle";
+        }
+    }
 
     // 导航与路径上下文
     public string? CurrentNodeId { get; set; }
@@ -136,7 +233,10 @@ public class VehicleAggregate
         IsRejoining = false;
         TargetNodeId = null;
         CurrentSpeed = 0.0;
-        Status = VehicleStatus.Idle;
+        if (Status != VehicleStatus.Fault)
+        {
+            Status = VehicleStatus.Idle;
+        }
         ActionPhase = "Idle";
         BlockedByVehicleId = null;
         CurrentAvoidanceStrategy = AvoidanceStrategy.None;

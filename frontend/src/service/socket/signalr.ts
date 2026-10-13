@@ -77,6 +77,8 @@ class FmsSignalRService {
           isEnabled: v.isEnabled,
           isOnline: v.isOnline,
           presenceOnline: v.presenceOnline,
+          ignoreResource: Boolean(v.ignoreResource ?? v.ignoreResourceReservation),
+          ignoreResourceReservation: Boolean(v.ignoreResource ?? v.ignoreResourceReservation),
           offlineReason: v.offlineReason,
           lastHeartbeatUtc: v.lastHeartbeatUtc ?? v.lastTelemetryUtc,
           lastTelemetryUtc: v.lastTelemetryUtc ?? v.lastHeartbeatUtc,

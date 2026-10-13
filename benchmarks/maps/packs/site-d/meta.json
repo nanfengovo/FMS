@@ -1,0 +1,10 @@
+{
+  "id": "site-d",
+  "name": "SITE-D Molding closed-loop pack",
+  "usePresetBenchmark": true,
+  "nodeAliases": {
+    "22": "WB-01",
+    "23": "STK-01",
+    "15": "JUNCT-C"
+  }
+}

@@ -9,6 +9,32 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
   return fetch(input, { ...init, headers });
 }
 
+export async function safeJson<T = any>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (!text || !text.trim()) {
+    if (res.status === 401) {
+      throw new Error('未授权或登录状态已过期，请重新登录系统');
+    }
+    if (res.status === 403) {
+      throw new Error('缺少该操作对应的系统权限 (Fms.Fleet.Teleop)');
+    }
+    if (!res.ok) {
+      throw new Error(`服务请求失败 (HTTP ${res.status} ${res.statusText})`);
+    }
+    return {} as T;
+  }
+
+  try {
+    const data = JSON.parse(text);
+    return data;
+  } catch {
+    if (!res.ok) {
+      throw new Error(`服务响应异常 (HTTP ${res.status}): ${text.slice(0, 120)}`);
+    }
+    throw new Error('响应数据格式错误');
+  }
+}
+
 export const fmsApi = {
   // 1. Simulation APIs
   async getSimulationState(): Promise<Fms.SimulationTelemetry> {
@@ -69,6 +95,57 @@ export const fmsApi = {
     };
   },
 
+  async createFleetVehicle(payload: {
+    id?: string;
+    code?: string;
+    name?: string;
+    vehicleType?: string;
+    driveType?: string;
+    length?: number;
+    width?: number;
+    maxSpeed?: number;
+    x?: number;
+    y?: number;
+    thetaDeg?: number;
+    initialNodeId?: string;
+    homeNodeId?: string | null;
+    batteryPercent?: number;
+    isEnabled?: boolean;
+    isOnline?: boolean;
+    ignoreResource?: boolean;
+    ignoreResourceReservation?: boolean;
+  }): Promise<{ success: boolean; item?: Fms.VehicleDto; error?: string }> {
+    try {
+      const res = await authFetch('/api/fms/simulation/fleet/vehicles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await safeJson(res);
+      if (!res.ok && !data?.error) {
+        return { success: false, error: data?.msg || data?.message || `请求失败 (HTTP ${res.status})` };
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err.message || '网络请求异常' };
+    }
+  },
+
+  async deleteFleetVehicle(id: string): Promise<{ success: boolean; vehicleId?: string; error?: string }> {
+    try {
+      const res = await authFetch(`/api/fms/simulation/fleet/vehicles/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const data = await safeJson(res);
+      if (!res.ok && !data?.error) {
+        return { success: false, error: data?.msg || data?.message || `删除失败 (HTTP ${res.status})` };
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err.message || '网络请求异常' };
+    }
+  },
+
   async updateFleetVehicle(
     id: string,
     payload: {
@@ -79,6 +156,7 @@ export const fmsApi = {
       width?: number;
       maxSpeed?: number;
       homeNodeId?: string | null;
+      ignoreResource?: boolean;
     }
   ): Promise<{ success: boolean; item?: Fms.VehicleDto; error?: string }> {
     const res = await authFetch(`/api/fms/simulation/fleet/vehicles/${encodeURIComponent(id)}`, {
@@ -94,6 +172,28 @@ export const fmsApi = {
     enabled: boolean
   ): Promise<{ success: boolean; item?: Fms.VehicleDto; error?: string }> {
     const action = enabled ? 'enable' : 'disable';
+    const res = await authFetch(`/api/fms/simulation/fleet/vehicles/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST'
+    });
+    return res.json();
+  },
+
+  async setVehicleIgnoreResource(
+    id: string,
+    ignoreResource: boolean
+  ): Promise<{ success: boolean; item?: Fms.VehicleDto; error?: string }> {
+    const action = ignoreResource ? 'ignore-resource' : 'resume-resource';
+    const res = await authFetch(`/api/fms/simulation/fleet/vehicles/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST'
+    });
+    return res.json();
+  },
+
+  async setVehicleOnline(
+    id: string,
+    online: boolean
+  ): Promise<{ success: boolean; item?: Fms.VehicleDto; error?: string }> {
+    const action = online ? 'online' : 'offline';
     const res = await authFetch(`/api/fms/simulation/fleet/vehicles/${encodeURIComponent(id)}/${action}`, {
       method: 'POST'
     });

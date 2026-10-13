@@ -19,6 +19,15 @@ public class OrderStep
     public bool IsActionPermitted { get; set; } = false; // 是否已获得上位机放行 (robot_permiss_start_action)
     public bool IsRfidVerified { get; set; } = false;   // 是否已完成 RFID 校验 (check_cargo_rfid)
 
+    /// <summary>本工步是否必须等待 RCS robot_permiss_start_action 成功。</summary>
+    public bool RequiresActionPermission { get; set; } = false;
+
+    /// <summary>本工步是否必须等待 RCS check_cargo_rfid 成功。</summary>
+    public bool RequiresRfidVerify { get; set; } = false;
+
+    /// <summary>是否已向 RCS 发起过握手请求（避免重复风暴）。</summary>
+    public bool HandshakeRequested { get; set; } = false;
+
     // 决策分支与条件控制
     public string ConditionType { get; set; } = string.Empty; // SOC_LESS_THAN, RFID_MATCH, CARGO_LOADED, IO_SIGNAL
     public string ConditionValue { get; set; } = string.Empty;

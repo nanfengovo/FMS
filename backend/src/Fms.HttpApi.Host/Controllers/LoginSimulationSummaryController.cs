@@ -43,23 +43,24 @@ public class LoginSimulationSummaryController : ControllerBase
 
         var vehicles = engine.Vehicles.Values.ToList();
 
+        static bool Present(VehicleAggregate v) => v.IsEnabled && v.IsOnline;
         int total = vehicles.Count;
-        int online = vehicles.Count(v => v.IsOnline);
-        int running = vehicles.Count(v => v.Status == VehicleStatus.Running);
-        int idle = vehicles.Count(v => v.Status == VehicleStatus.Idle);
-        int charging = vehicles.Count(v => v.Status == VehicleStatus.Charging);
-        int fault = vehicles.Count(v => v.Status == VehicleStatus.Fault);
+        int online = vehicles.Count(Present);
+        int running = vehicles.Count(v => Present(v) && v.Status == VehicleStatus.Running);
+        int idle = vehicles.Count(v => Present(v) && v.Status == VehicleStatus.Idle);
+        int charging = vehicles.Count(v => Present(v) && v.Status == VehicleStatus.Charging);
+        int fault = vehicles.Count(v => Present(v) && v.Status == VehicleStatus.Fault);
         int inTransit = running;
 
         if (total == 0)
         {
             var dbVehicles = await db.Vehicles.AsNoTracking().ToListAsync();
             total = dbVehicles.Count;
-            online = dbVehicles.Count(v => v.IsOnline);
-            running = dbVehicles.Count(v => v.Status == "Running");
-            idle = dbVehicles.Count(v => v.Status == "Idle");
-            charging = dbVehicles.Count(v => v.Status == "Charging");
-            fault = dbVehicles.Count(v => v.Status == "Fault");
+            online = dbVehicles.Count(v => v.IsEnabled && v.IsOnline);
+            running = dbVehicles.Count(v => v.IsEnabled && v.IsOnline && v.Status == "Running");
+            idle = dbVehicles.Count(v => v.IsEnabled && v.IsOnline && v.Status == "Idle");
+            charging = dbVehicles.Count(v => v.IsEnabled && v.IsOnline && v.Status == "Charging");
+            fault = dbVehicles.Count(v => v.IsEnabled && v.IsOnline && v.Status == "Fault");
             inTransit = running;
         }
 

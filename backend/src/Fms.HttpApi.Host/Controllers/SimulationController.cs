@@ -97,7 +97,7 @@ public class SimulationController : ControllerBase
     [Authorize]
     [RequiresPermission(FmsPermissions.SimulationControl)]
     [HttpPost("spawn-vehicle")]
-    public IActionResult SpawnVehicle([FromBody] SpawnVehicleDto dto)
+    public async Task<IActionResult> SpawnVehicle([FromBody] SpawnVehicleDto dto)
     {
         double x = dto.X;
         double y = dto.Y;
@@ -111,6 +111,7 @@ public class SimulationController : ControllerBase
             {
                 x = node.Position.X;
                 y = node.Position.Y;
+                theta = node.HeadingDeg * Math.PI / 180.0;
             }
         }
 
@@ -121,6 +122,7 @@ public class SimulationController : ControllerBase
             v.CurrentNodeId = dto.InitialNodeId;
         }
         _fmsAppService.Engine.RegisterVehicle(v);
+        await _fmsAppService.PersistVehiclesAsync();
         return Ok(new { success = true, vehicleId = v.Id });
     }
 
@@ -603,6 +605,128 @@ public class SimulationController : ControllerBase
     }
 
     [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPost("fleet/vehicles")]
+    public async Task<IActionResult> CreateFleetVehicle([FromBody] CreateFleetVehicleDto dto)
+    {
+        var engine = _fmsAppService.Engine;
+        var vehicleId = (dto.Id ?? dto.Code)?.Trim();
+        if (string.IsNullOrWhiteSpace(vehicleId))
+        {
+            int nextIdx = 1;
+            while (engine.Vehicles.ContainsKey($"AMR-{nextIdx:D3}"))
+            {
+                nextIdx++;
+            }
+            vehicleId = $"AMR-{nextIdx:D3}";
+        }
+
+        var resolved = engine.ResolveVehicleId(vehicleId);
+        if (resolved != null && engine.Vehicles.ContainsKey(resolved))
+        {
+            return BadRequest(new { error = $"车号或编号 '{vehicleId}' 已存在，不可重复添加" });
+        }
+
+        double x = dto.X ?? 0;
+        double y = dto.Y ?? 0;
+        double theta = (dto.ThetaDeg ?? 0) * Math.PI / 180.0;
+
+        if (!string.IsNullOrEmpty(dto.InitialNodeId))
+        {
+            var node = engine.Graph.GetNode(dto.InitialNodeId);
+            if (node != null)
+            {
+                if (dto.X == null && dto.Y == null)
+                {
+                    x = node.Position.X;
+                    y = node.Position.Y;
+                    theta = node.HeadingDeg * Math.PI / 180.0;
+                }
+            }
+        }
+        else if (dto.X == null && dto.Y == null)
+        {
+            var candidateNode = engine.Graph.Nodes.FirstOrDefault(n => n.Type == NodeType.StandbyPoint)
+                             ?? engine.Graph.Nodes.FirstOrDefault(n => n.Type == NodeType.ChargePoint)
+                             ?? engine.Graph.Nodes.FirstOrDefault();
+            if (candidateNode != null)
+            {
+                x = candidateNode.Position.X;
+                y = candidateNode.Position.Y;
+                theta = candidateNode.HeadingDeg * Math.PI / 180.0;
+                dto.InitialNodeId = candidateNode.Id;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(dto.HomeNodeId))
+        {
+            var homeNode = engine.Graph.GetNode(dto.HomeNodeId);
+            if (homeNode == null || (homeNode.Type != NodeType.StandbyPoint && homeNode.Type != NodeType.ChargePoint))
+            {
+                return BadRequest(new { error = "专属停靠点必须是当前地图中的有效待命点或充电点" });
+            }
+        }
+
+        var name = string.IsNullOrWhiteSpace(dto.Name) ? (dto.Code ?? vehicleId) : dto.Name;
+        var vehicle = new VehicleAggregate(vehicleId, name, new Pose2D(x, y, theta));
+        vehicle.Code = string.IsNullOrWhiteSpace(dto.Code) ? vehicleId : dto.Code;
+        if (!string.IsNullOrWhiteSpace(dto.VehicleType)) vehicle.VehicleType = dto.VehicleType;
+        if (dto.MaxSpeed > 0) vehicle.Kinematics.MaxSpeed = dto.MaxSpeed;
+        if (dto.Length > 0) vehicle.Kinematics.Length = dto.Length;
+        if (dto.Width > 0) vehicle.Kinematics.Width = dto.Width;
+        if (!string.IsNullOrWhiteSpace(dto.DriveType) && Enum.TryParse<Fms.Domain.Shared.Enums.DriveType>(dto.DriveType, true, out var drive))
+        {
+            vehicle.Kinematics.DriveType = drive;
+        }
+
+        vehicle.Bms.SocPercent = Math.Clamp(dto.BatteryPercent, 0, 100);
+        vehicle.IsEnabled = dto.IsEnabled;
+        vehicle.IsOnline = dto.IsOnline;
+        vehicle.IgnoreResourceReservation = dto.IgnoreResource ?? dto.IgnoreResourceReservation ?? false;
+        if (!string.IsNullOrEmpty(dto.InitialNodeId))
+        {
+            vehicle.CurrentNodeId = dto.InitialNodeId;
+        }
+        if (!string.IsNullOrEmpty(dto.HomeNodeId))
+        {
+            vehicle.HomeNodeId = dto.HomeNodeId;
+        }
+
+        engine.RegisterVehicle(vehicle);
+        await _fmsAppService.PersistVehiclesAsync();
+
+        return Ok(new
+        {
+            success = true,
+            item = Realtime.VehicleSnapshotBuilder.Describe(engine, vehicle)
+        });
+    }
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpDelete("fleet/vehicles/{id}")]
+    public async Task<IActionResult> DeleteFleetVehicle(string id)
+    {
+        var engine = _fmsAppService.Engine;
+        var resolved = engine.ResolveVehicleId(id) ?? id;
+        if (!engine.Vehicles.TryGetValue(resolved, out var vehicle))
+        {
+            return NotFound(new { error = $"车辆 {id} 不存在" });
+        }
+
+        if (vehicle.Status == VehicleStatus.Running || !string.IsNullOrEmpty(vehicle.AssignedOrderId))
+        {
+            return BadRequest(new { error = $"车辆 {vehicle.Name} 正在执行任务，请先停止任务或取消分配后再删除！" });
+        }
+
+        bool deleted = await _fmsAppService.DeleteVehicleAsync(resolved);
+        if (!deleted)
+        {
+            return BadRequest(new { error = $"未能删除车辆 {id}" });
+        }
+
+        return Ok(new { success = true, vehicleId = resolved });
+    }
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
     [HttpPut("fleet/vehicles/{id}")]
     public async Task<IActionResult> UpdateFleetVehicle(string id, [FromBody] UpdateVehicleLedgerDto dto)
     {
@@ -630,7 +754,8 @@ public class SimulationController : ControllerBase
             dto.Length,
             dto.Width,
             dto.MaxSpeed,
-            dto.HomeNodeId);
+            dto.HomeNodeId,
+            dto.IgnoreResource ?? dto.IgnoreResourceReservation);
         if (!ok) return BadRequest(new { error = "无法更新车辆台账" });
 
         await _fmsAppService.PersistVehiclesAsync();
@@ -651,6 +776,63 @@ public class SimulationController : ControllerBase
         var engine = _fmsAppService.Engine;
         var resolved = engine.ResolveVehicleId(id) ?? id;
         if (!engine.SetVehicleEnabled(resolved, enabled))
+        {
+            return NotFound(new { error = $"Vehicle {id} not found" });
+        }
+
+        await _fmsAppService.PersistVehiclesAsync();
+        engine.Vehicles.TryGetValue(resolved, out var vehicle);
+        return Ok(new
+        {
+            success = true,
+            item = Realtime.VehicleSnapshotBuilder.Describe(engine, vehicle!)
+        });
+    }
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPost("fleet/vehicles/{id}/ignore-resource")]
+    public Task<IActionResult> IgnoreFleetVehicleResource(string id) => SetFleetVehicleIgnoreResource(id, true);
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPost("fleet/vehicles/{id}/resume-resource")]
+    public Task<IActionResult> ResumeFleetVehicleResource(string id) => SetFleetVehicleIgnoreResource(id, false);
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPut("fleet/vehicles/{id}/ignore-resource")]
+    public Task<IActionResult> PutFleetVehicleIgnoreResource(string id, [FromBody] SetIgnoreResourceDto dto) =>
+        SetFleetVehicleIgnoreResource(id, dto?.IgnoreResource ?? true);
+
+    private async Task<IActionResult> SetFleetVehicleIgnoreResource(string id, bool ignore)
+    {
+        var engine = _fmsAppService.Engine;
+        var resolved = engine.ResolveVehicleId(id) ?? id;
+        if (!engine.SetVehicleIgnoreResourceReservation(resolved, ignore))
+        {
+            return NotFound(new { error = $"Vehicle {id} not found" });
+        }
+
+        await _fmsAppService.PersistVehiclesAsync();
+        engine.Vehicles.TryGetValue(resolved, out var vehicle);
+        return Ok(new
+        {
+            success = true,
+            item = Realtime.VehicleSnapshotBuilder.Describe(engine, vehicle!)
+        });
+    }
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPost("fleet/vehicles/{id}/online")]
+    public Task<IActionResult> SetFleetVehicleOnlineEndpoint(string id) => SetFleetVehicleOnline(id, true);
+
+    [RequiresPermission(FmsPermissions.FleetTeleop)]
+    [HttpPost("fleet/vehicles/{id}/offline")]
+    public Task<IActionResult> SetFleetVehicleOfflineEndpoint(string id) => SetFleetVehicleOnline(id, false);
+
+    private async Task<IActionResult> SetFleetVehicleOnline(string id, bool online)
+    {
+        var engine = _fmsAppService.Engine;
+        var resolved = engine.ResolveVehicleId(id) ?? id;
+        if (!engine.SetVehicleOnline(resolved, online))
         {
             return NotFound(new { error = $"Vehicle {id} not found" });
         }
@@ -991,6 +1173,28 @@ public class SimulationController : ControllerBase
         public string? TargetNodeId { get; set; }
     }
 
+    public class CreateFleetVehicleDto
+    {
+        public string? Id { get; set; }
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+        public string? VehicleType { get; set; } = "LATENT_LIFT_AMR";
+        public string? DriveType { get; set; } = "Differential";
+        public double Length { get; set; } = 1.2;
+        public double Width { get; set; } = 0.8;
+        public double MaxSpeed { get; set; } = 1.5;
+        public double? X { get; set; }
+        public double? Y { get; set; }
+        public double? ThetaDeg { get; set; }
+        public string? InitialNodeId { get; set; }
+        public string? HomeNodeId { get; set; }
+        public double BatteryPercent { get; set; } = 100.0;
+        public bool IsEnabled { get; set; } = true;
+        public bool IsOnline { get; set; } = true;
+        public bool? IgnoreResource { get; set; }
+        public bool? IgnoreResourceReservation { get; set; }
+    }
+
     public class UpdateVehicleLedgerDto
     {
         public string? Name { get; set; }
@@ -1000,6 +1204,13 @@ public class SimulationController : ControllerBase
         public double? Width { get; set; }
         public double? MaxSpeed { get; set; }
         public string? HomeNodeId { get; set; }
+        public bool? IgnoreResource { get; set; }
+        public bool? IgnoreResourceReservation { get; set; }
+    }
+
+    public class SetIgnoreResourceDto
+    {
+        public bool IgnoreResource { get; set; } = true;
     }
 
     public class SetScaleDto { public double Scale { get; set; } = 1.0; }

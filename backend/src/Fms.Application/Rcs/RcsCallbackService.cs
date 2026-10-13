@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Fms.Domain.Adapters;
 using Fms.Domain.Logging;
 using Fms.Domain.Orders;
@@ -75,6 +76,12 @@ public class RcsCallbackService : IRcsCallbackService
     /// <summary>
     /// 5. 请求设备动作放行 (POST /api/v1/dispatch/robot_permiss_start_action)
     /// </summary>
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString
+    };
+
     public async Task<bool> RequestActionPermissionAsync(string taskSerial, string agvSerial, string optionCode, string taskType = "")
     {
         string url = _config.GetEndpointUrl("robot_permiss_start_action", taskType);
@@ -84,14 +91,27 @@ public class RcsCallbackService : IRcsCallbackService
             var res = await SendOutboundAsync("robot_permiss_start_action", url, payload);
             if (res.IsSuccessStatusCode)
             {
-                var body = await res.Content.ReadFromJsonAsync<RcsResponseDto>();
-                _logger?.LogInformation("[RCS-5] Action permission response: {Result} from {Url}", body?.Result, url);
-                return body?.Result ?? false;
+                var body = await res.Content.ReadFromJsonAsync<RcsResponseDto>(JsonOpts);
+                bool ok = body?.Result ?? false;
+                // DataNested 信封：部分 RCS 把许可细节放在 data，但 Result 仍在根；Root 同理
+                if (ok && string.Equals(_config.ActiveProfile.OptionCodeEnvelope, "DataNested", StringComparison.OrdinalIgnoreCase)
+                    && body?.Data != null && !string.IsNullOrEmpty(body.Data.TaskSerial)
+                    && !string.Equals(body.Data.TaskSerial, taskSerial, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger?.LogWarning("[RCS-5] Permission data.task_serial mismatch: expected {Expected}, got {Actual}", taskSerial, body.Data.TaskSerial);
+                }
+                _logger?.LogInformation("[RCS-5] Action permission response: {Result} from {Url}", ok, url);
+                return ok;
+            }
+
+            if (_config.ActiveProfile.IsConnectedMode)
+            {
+                _logger?.LogWarning("[RCS-5] Connected mode: non-success HTTP {Status} from {Url}", res.StatusCode, url);
             }
         }
         catch (Exception ex)
         {
-            if (_config.ActiveProfile.AutoPermitInSimulation)
+            if (_config.ActiveProfile.AutoPermitInSimulation && !_config.ActiveProfile.IsConnectedMode)
             {
                 _logger?.LogInformation("[RCS-SIM] Auto-granted action permission for {Task} (Active Profile: {Profile}, Simulation Sandbox Active)", taskSerial, _config.ActiveProfile.Name);
                 return true;
@@ -99,7 +119,7 @@ public class RcsCallbackService : IRcsCallbackService
             _logger?.LogWarning(ex, "[RCS-5] Failed to request action permission from RCS at {Url}", url);
         }
 
-        if (_config.ActiveProfile.AutoPermitInSimulation)
+        if (_config.ActiveProfile.AutoPermitInSimulation && !_config.ActiveProfile.IsConnectedMode)
         {
             _logger?.LogInformation("[RCS-SIM] Auto-granted action permission fallback for {Task}", taskSerial);
             return true;
@@ -120,15 +140,22 @@ public class RcsCallbackService : IRcsCallbackService
             var res = await SendOutboundAsync("check_cargo_rfid", url, payload);
             if (res.IsSuccessStatusCode)
             {
-                var body = await res.Content.ReadFromJsonAsync<RcsRfidResponseDto>();
-                bool success = body?.Result == true && body.Data?.RfidResult == "3"; // 3 成功, 4 失败
-                _logger?.LogInformation("[RCS-6] RFID verify response: {Success} (ResultCode={Code}) from {Url}", success, body?.Data?.RfidResult, url);
+                var body = await res.Content.ReadFromJsonAsync<RcsRfidResponseDto>(JsonOpts);
+                string code = body?.Data?.RfidResult ?? body?.Data?.Rfid_Result ?? "";
+                // PDF: 3=成功 4=失败；site-d 等历史实现用 1=成功 2=失败
+                bool success = body?.Result == true && (code == "3" || code == "1");
+                _logger?.LogInformation("[RCS-6] RFID verify response: {Success} (ResultCode={Code}) from {Url}", success, code, url);
                 return success;
+            }
+
+            if (_config.ActiveProfile.IsConnectedMode)
+            {
+                _logger?.LogWarning("[RCS-6] Connected mode: non-success HTTP {Status} from {Url}", res.StatusCode, url);
             }
         }
         catch (Exception ex)
         {
-            if (_config.ActiveProfile.AutoRfidVerifiedInSimulation)
+            if (_config.ActiveProfile.AutoRfidVerifiedInSimulation && !_config.ActiveProfile.IsConnectedMode)
             {
                 _logger?.LogInformation("[RCS-SIM] Auto-verified cargo RFID {Cargo} for {Task} (Active Profile: {Profile})", cargoId, taskSerial, _config.ActiveProfile.Name);
                 return true;
@@ -136,7 +163,7 @@ public class RcsCallbackService : IRcsCallbackService
             _logger?.LogWarning(ex, "[RCS-6] Failed to verify cargo RFID from RCS at {Url}", url);
         }
 
-        if (_config.ActiveProfile.AutoRfidVerifiedInSimulation)
+        if (_config.ActiveProfile.AutoRfidVerifiedInSimulation && !_config.ActiveProfile.IsConnectedMode)
         {
             _logger?.LogInformation("[RCS-SIM] Auto-verified cargo RFID {Cargo} fallback for {Task}", cargoId, taskSerial);
             return true;
@@ -340,6 +367,15 @@ public class RcsCallbackService : IRcsCallbackService
         public bool Result { get; set; }
         public string ErrMsg { get; set; } = string.Empty;
         public string? Delete_flag { get; set; }
+        public RcsPermitData? Data { get; set; }
+    }
+
+    private class RcsPermitData
+    {
+        [JsonPropertyName("option_code")]
+        public string? OptionCode { get; set; }
+        [JsonPropertyName("task_serial")]
+        public string? TaskSerial { get; set; }
     }
 
     private class RcsRfidResponseDto
@@ -351,6 +387,16 @@ public class RcsCallbackService : IRcsCallbackService
 
     private class RfidData
     {
-        public string RfidResult { get; set; } = string.Empty; // 3-成功, 4-失败
+        /// <summary>PDF / 多数 RCS：snake_case rfid_result</summary>
+        [JsonPropertyName("rfid_result")]
+        public string Rfid_Result { get; set; } = string.Empty;
+
+        /// <summary>兼容 PascalCase / camelCase</summary>
+        public string RfidResult
+        {
+            get => string.IsNullOrEmpty(_rfidResult) ? Rfid_Result : _rfidResult;
+            set => _rfidResult = value;
+        }
+        private string _rfidResult = string.Empty;
     }
 }

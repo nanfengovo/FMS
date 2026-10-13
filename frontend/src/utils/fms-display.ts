@@ -62,6 +62,62 @@ export function vehicleStatusLabel(status?: string | null) {
   return labelOf(vehicleStatusLabels, status);
 }
 
+const actionPhaseLabels: Record<string, string> = {
+  idle: '待命',
+  moving: '行驶',
+  arrived: '到站',
+  waiting: '等待',
+  permitwait: '等放行',
+  liftingup: '取货中',
+  puttingdown: '放货中',
+  checkingrfid: 'RFID 核验',
+  charging: '充电'
+};
+
+export function actionPhaseLabel(phase?: string | null) {
+  return labelOf(actionPhaseLabels, phase);
+}
+
+/** 车辆此刻在做什么：作业阶段优先，其次是引擎状态。列表、孪生、详情共用。 */
+export function vehicleActivityLabel(v: {
+  status?: string | null;
+  actionPhase?: string | null;
+  presenceOnline?: boolean;
+  isEnabled?: boolean;
+}) {
+  if (v.isEnabled === false || v.presenceOnline === false) return '离线';
+  const phase = String(v.actionPhase || '').toLowerCase();
+  if (['liftingup', 'puttingdown', 'permitwait', 'checkingrfid', 'charging'].includes(phase)) {
+    return actionPhaseLabel(phase);
+  }
+  return vehicleStatusLabel(v.status);
+}
+
+/** 在线车：台账启用且通信在线。停用或心跳掉线都不算在线。 */
+export function isVehicleOnline(v: {
+  isEnabled?: boolean;
+  presenceOnline?: boolean;
+}) {
+  return v.isEnabled !== false && v.presenceOnline !== false;
+}
+
+/** 地图着色用的状态：优先真实工步，再落到引擎状态。 */
+export function visualVehicleStatus(v: {
+  status?: string | null;
+  actionPhase?: string | null;
+  presenceOnline?: boolean;
+  isEnabled?: boolean;
+  isEstop?: boolean;
+}) {
+  if (v.isEstop) return 'Estop';
+  if (v.presenceOnline === false || v.isEnabled === false) return 'Offline';
+  const phase = String(v.actionPhase || '').toLowerCase();
+  if (phase === 'liftingup' || phase === 'puttingdown') return 'Assigned';
+  if (phase === 'permitwait' || phase === 'checkingrfid') return 'WaitingLock';
+  if (phase === 'charging') return 'Charging';
+  return v.status || 'Idle';
+}
+
 export function slotStatusLabel(status?: string | null) {
   return labelOf(slotStatusLabels, status);
 }
@@ -225,6 +281,39 @@ export function humanizeStatusText(text?: string | null) {
       }
     )
     .replace(/\b(R_SUPER|DISPATCH_ENGINE|Admin|Engineer|Operator|Viewer)\b/g, token => actorLabels[token] || token);
+}
+
+export function nodeTypeLabel(type?: string | null) {
+  const key = String(type || '').toLowerCase();
+  const table: Record<string, string> = {
+    charge: '充电点',
+    chargepoint: '充电点',
+    jobpoint: '作业点',
+    pick: '取货点',
+    drop: '放货点',
+    standbypoint: '待命点',
+    park: '停车点',
+    rest: '休息点',
+    pulloverpoint: '靠边点',
+    landmark: '地标',
+    normal: '普通点'
+  };
+  return table[key] || type || '点位';
+}
+
+export function pathDirectionLabel(path?: { direction?: string | null; isBidirectional?: boolean; bidirectional?: boolean } | null) {
+  if (!path) return '前进';
+  const both = Boolean(path.isBidirectional || path.bidirectional);
+  const back = String(path.direction || '').toLowerCase() === 'backward';
+  if (both && back) return '双向 · 倒车优先';
+  if (both) return '双向';
+  return back ? '倒车' : '前进';
+}
+
+export function pathAllows(path?: { direction?: string | null; isBidirectional?: boolean; bidirectional?: boolean } | null) {
+  const back = String(path?.direction || '').toLowerCase() === 'backward';
+  const both = Boolean(path?.isBidirectional || path?.bidirectional);
+  return { forward: both || !back, backward: both || back };
 }
 
 export function nodeCaption(

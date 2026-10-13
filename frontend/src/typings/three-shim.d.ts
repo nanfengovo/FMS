@@ -13,6 +13,7 @@ declare module 'three' {
   export const MeshStandardMaterial: any;
   export const MeshBasicMaterial: any;
   export const LineBasicMaterial: any;
+  export const LineDashedMaterial: any;
   export const LineSegments: any;
   export const BufferGeometry: any;
   export const Float32BufferAttribute: any;
@@ -52,9 +53,63 @@ declare module 'three' {
   export const Clock: any;
   export const RepeatWrapping: any;
   export const ACESFilmicToneMapping: any;
+  export const AgXToneMapping: any;
   export const PCFSoftShadowMap: any;
+  export const PCFShadowMap: any;
+  export const VSMShadowMap: any;
+  export const CapsuleGeometry: any;
+  export const TorusGeometry: any;
+  export const LatheGeometry: any;
+  export const ExtrudeGeometry: any;
+  export const Path: any;
+  export const Quaternion: any;
+  export const Euler: any;
+  export const Box3: any;
+  export const Texture: any;
+  export const DataTexture: any;
+  export const SpotLight: any;
+  export const PMREMGenerator: any;
+  export const ShadowMaterial: any;
+  export const MeshLambertMaterial: any;
+  export const InstancedBufferAttribute: any;
+  export const AdditiveBlending: any;
+  export const LinearMipmapLinearFilter: any;
+  export const ClampToEdgeWrapping: any;
+  export const MirroredRepeatWrapping: any;
+  export const FrontSide: any;
+  export const BackSide: any;
+  export const LinearSRGBColorSpace: any;
+  export const NearestFilter: any;
+  export const RGBAFormat: any;
+  export const UnsignedByteType: any;
+  export const Plane: any;
+  export const Spherical: any;
   export const MOUSE: { ROTATE: number; DOLLY: number; PAN: number };
-  export const MathUtils: { clamp: (value: number, min: number, max: number) => number };
+  export const MathUtils: {
+    clamp: (value: number, min: number, max: number) => number;
+    lerp: (x: number, y: number, t: number) => number;
+    smoothstep: (x: number, min: number, max: number) => number;
+    degToRad: (deg: number) => number;
+    radToDeg: (rad: number) => number;
+  };
+}
+
+declare module 'three/addons/geometries/RoundedBoxGeometry.js' {
+  export class RoundedBoxGeometry {
+    constructor(width?: number, height?: number, depth?: number, segments?: number, radius?: number);
+    [key: string]: any;
+  }
+}
+
+declare module 'three/addons/environments/RoomEnvironment.js' {
+  export class RoomEnvironment {
+    constructor(renderer?: any);
+    [key: string]: any;
+  }
+}
+
+declare module 'three/addons/utils/BufferGeometryUtils.js' {
+  export function mergeGeometries(geometries: any[], useGroups?: boolean): any;
 }
 
 declare module 'three/addons/controls/OrbitControls.js' {

@@ -371,7 +371,7 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
       <header class="hud-top glass-panel">
         <div class="brand">
           <div class="brand__logo-wrap">
-            <img src="/logo.svg" alt="FMS RCS" class="brand__logo-img" />
+            <img src="/logo.svg" alt="调度 FMS" class="brand__logo-img" />
           </div>
           <div class="brand__divider" />
           <div class="brand__text">

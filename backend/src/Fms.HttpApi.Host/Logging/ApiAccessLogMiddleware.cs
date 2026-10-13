@@ -23,21 +23,35 @@ public class ApiAccessLogMiddleware
         if (!path.StartsWith("/api", StringComparison.OrdinalIgnoreCase)) return;
         if (HttpMethods.IsGet(context.Request.Method) && path.StartsWith("/api/logs", StringComparison.OrdinalIgnoreCase)) return;
 
-        var inbound = path.Contains("dispatch", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/api/v1", StringComparison.OrdinalIgnoreCase);
         var status = context.Response.StatusCode;
+        if (status < 400 && IsHighFrequencyTelemetry(path))
+        {
+            return;
+        }
+
+        var inbound = path.Contains("dispatch", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/api/v1", StringComparison.OrdinalIgnoreCase);
+        var fullPath = path + context.Request.QueryString;
+        var message = $"{context.Request.Method} {path} -> {status}";
+        var actor = context.User.Identity?.Name ?? "anonymous";
+        var traceId = context.TraceIdentifier;
         _sink.Enqueue(new LogWrite
         {
             Category = inbound ? LogCategory.Inbound : LogCategory.Api,
             Level = status >= 500 ? "Error" : status >= 400 ? "Warning" : "Information",
             Source = inbound ? "Inbound" : "Api",
-            Actor = context.User.Identity?.Name ?? "anonymous",
-            Message = $"{context.Request.Method} {path} -> {status}",
+            Actor = actor,
+            Message = message,
             Method = context.Request.Method,
-            Path = path + context.Request.QueryString,
+            Path = fullPath,
             StatusCode = status,
             DurationMs = watch.ElapsedMilliseconds,
-            TraceId = context.TraceIdentifier,
-            Success = status < 400
+            TraceId = traceId,
+            Success = status < 400,
+            TaskSerial = LogCorrelation.TaskSerialOf(traceId, actor, message, fullPath, null),
+            VehicleId = LogCorrelation.VehicleIdOf(traceId, actor, message, fullPath, null)
         });
     }
+
+    public static bool IsHighFrequencyTelemetry(string path) =>
+        LogCenterService.IsHighFrequencyTelemetry(path);
 }

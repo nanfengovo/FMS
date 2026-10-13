@@ -10,10 +10,12 @@ public static class VehicleSnapshotBuilder
 {
     public static object Describe(DispatchEngine engine, VehicleAggregate v)
     {
-        bool presenceOnline = v.IsEnabled && v.IsOnline;
+        // 心跳在线是通信状态；对外的在线只认「启用且心跳在线」。
+        bool heartbeatOnline = v.IsOnline;
+        bool presenceOnline = v.IsEnabled && heartbeatOnline;
         string? offlineReason = !v.IsEnabled
             ? "disabled"
-            : !v.IsOnline
+            : !heartbeatOnline
                 ? "heartbeat_timeout"
                 : null;
 
@@ -32,6 +34,7 @@ public static class VehicleSnapshotBuilder
             speed = Math.Round(v.CurrentSpeed, 3),
             currentSpeed = v.CurrentSpeed,
             currentAngularVelocity = v.CurrentAngularVelocity,
+            isMovingBackward = v.IsMovingBackward,
             battery = Math.Round(v.Bms.SocPercent, 1),
             batteryPercent = Math.Round(v.Bms.SocPercent, 1),
             batteryVoltage = Math.Round(v.Bms.VoltageV, 1),
@@ -55,11 +58,19 @@ public static class VehicleSnapshotBuilder
             payload = v.HoldingPayload,
             payloadCarrierId = v.PayloadCarrierId,
             actionPhase = v.ActionPhase,
+            actionProgress = Math.Round(v.ActionProgress, 3),
+            actionSlotIndex = v.ActionSlotIndex,
+            onboardSlots = v.OnboardSlots,
+            onboardSlotCount = Fms.Domain.Vehicles.VehicleAggregate.OnboardSlotCount,
             liftProgress = Math.Round(v.LiftProgress, 2),
+            isEstop = v.IsEstop,
+            isPaused = v.IsPaused,
             cargoType = v.CargoType,
             isEnabled = v.IsEnabled,
-            isOnline = v.IsOnline,
+            isOnline = presenceOnline,
             presenceOnline,
+            ignoreResource = v.IgnoreResourceReservation,
+            ignoreResourceReservation = v.IgnoreResourceReservation,
             offlineReason,
             lastHeartbeatUtc = v.LastHeartbeatUtc.ToString("O"),
             lastTelemetryUtc = v.LastHeartbeatUtc.ToString("O"),

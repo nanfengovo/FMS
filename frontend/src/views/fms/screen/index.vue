@@ -6,7 +6,7 @@ import { useAuth } from '@/hooks/business/auth';
 import { fmsApi } from '@/service/api/fms';
 import { useMapStore } from '@/store/modules/map';
 import { useSimulationStore } from '@/store/modules/simulation';
-import { nodeCaption, orderOriginLabel, orderStatusLabel, vehicleCaption, vehicleStatusLabel } from '@/utils/fms-display';
+import { actionPhaseLabel, nodeCaption, orderOriginLabel, orderStatusLabel, vehicleCaption, vehicleStatusLabel } from '@/utils/fms-display';
 
 const mapStore = useMapStore();
 const simStore = useSimulationStore();
@@ -61,7 +61,7 @@ function percent(order: Fms.OrderDto) {
 }
 
 const figures = computed(() => [
-  { label: '在线', value: simStore.fleetStats.total },
+  { label: '在线', value: simStore.fleetStats.online },
   { label: '运行', value: simStore.fleetStats.running },
   { label: '待命', value: simStore.fleetStats.idle },
   { label: '充电', value: simStore.fleetStats.charging },
@@ -215,7 +215,9 @@ onUnmounted(() => {
             </button>
           </div>
           <div class="mt-1 text-slate-500">
-            {{ vehicleStatusLabel(selectedVehicle.status) }} · 电量 {{ Math.round(selectedVehicle.batteryPercent) }}% ·
+            {{ vehicleStatusLabel(selectedVehicle.status) }} · {{ actionPhaseLabel(selectedVehicle.actionPhase) }} ·
+            {{ nodeCaption(selectedVehicle.currentNodeId, mapStore.currentGraph?.nodes) }} ·
+            电量 {{ Math.round(selectedVehicle.batteryPercent) }}% ·
             {{ selectedVehicle.currentSpeed.toFixed(1) }} m/s
           </div>
           <div class="mt-0.5 text-slate-500">

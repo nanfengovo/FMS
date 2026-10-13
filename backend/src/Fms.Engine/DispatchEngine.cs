@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Fms.Algorithm;
+using Fms.Algorithm.Dispatching;
+using Fms.Algorithm.Sipp;
 using Fms.Domain.Adapters;
 using Fms.Domain.Logging;
 using Fms.Domain.Orders;
@@ -77,6 +79,8 @@ public partial class DispatchEngine
     private readonly ConcurrentDictionary<string, DateTime> _lastRechargeAttempts = new();
 
     private readonly AStarRouter _router;
+    private readonly SippRouter _sippRouter;
+    private readonly KuhnMunkresTaskDispatcher _taskDispatcher;
     private readonly DeadlockDetector _deadlockDetector;
     private readonly AvoidanceSolver _avoidanceSolver;
     private readonly VirtualAmrDynamics _dynamics;
@@ -103,6 +107,8 @@ public partial class DispatchEngine
         Clock = clock ?? new EngineClock();
         DecisionLogger = decisionLogger;
         _router = new AStarRouter();
+        _sippRouter = new SippRouter();
+        _taskDispatcher = new KuhnMunkresTaskDispatcher();
         _deadlockDetector = new DeadlockDetector();
         _avoidanceSolver = new AvoidanceSolver(_router);
         _dynamics = new VirtualAmrDynamics();
@@ -115,6 +121,12 @@ public partial class DispatchEngine
         SnapVehicleToNearestNodeIfNeeded(vehicle);
         SnapHomeNodeIfNeeded(vehicle);
         Vehicles[vehicle.Id] = vehicle;
+    }
+
+    public bool UnregisterVehicle(string vehicleId)
+    {
+        var resolved = ResolveVehicleId(vehicleId) ?? vehicleId;
+        return Vehicles.TryRemove(resolved, out _);
     }
 
     /// <summary>启用且通信在线、空闲、无急停/暂停、未挂单，才允许承接新单。</summary>
@@ -193,12 +205,85 @@ public partial class DispatchEngine
     {
         if (!Vehicles.TryGetValue(vehicleId, out var vehicle)) return false;
         vehicle.IsEnabled = enabled;
+        if (!enabled) DropOfflineTrafficHold(vehicle);
         DecisionLogger?.Record(
             DecisionCategory.OrderDispatch,
             vehicle.Id,
             enabled ? "EnableVehicle" : "DisableVehicle",
             "Accepted",
             enabled ? "车辆已启用，可承接新单" : "车辆已停用，不再派发新单");
+        return true;
+    }
+
+    public bool SetVehicleIgnoreResourceReservation(string vehicleId, bool ignore)
+    {
+        var resolved = ResolveVehicleId(vehicleId) ?? vehicleId;
+        if (!Vehicles.TryGetValue(resolved, out var vehicle)) return false;
+        vehicle.IgnoreResourceReservation = ignore;
+        if (ignore)
+        {
+            // 虚拟释放其占用的全部路权（边租约、交管区、时空窗）
+            ReleaseAllReservations(vehicle);
+            vehicle.CarFollowingTargetVehicleId = null;
+            vehicle.CarFollowingTargetSpeed = null;
+            vehicle.BlockedByVehicleId = null;
+            // 唤醒所有被该车阻挡的其他在途车辆
+            foreach (var other in Vehicles.Values)
+            {
+                if (other.BlockedByVehicleId == vehicle.Id)
+                {
+                    other.BlockedByVehicleId = null;
+                }
+                if (other.CarFollowingTargetVehicleId == vehicle.Id)
+                {
+                    other.CarFollowingTargetVehicleId = null;
+                    other.CarFollowingTargetSpeed = null;
+                }
+            }
+        }
+        DecisionLogger?.Record(
+            DecisionCategory.ResourceLease,
+            vehicle.Id,
+            ignore ? "IgnoreResource" : "ResumeResource",
+            "Accepted",
+            ignore ? "车辆已设置为免占资源（人工移走），虚拟释放路网拓扑路权与时空窗占用" : "车辆已恢复常规资源占用模式");
+        return true;
+    }
+
+    public bool SetVehicleOnline(string vehicleId, bool isOnline)
+    {
+        var resolved = ResolveVehicleId(vehicleId) ?? vehicleId;
+        if (!Vehicles.TryGetValue(resolved, out var vehicle)) return false;
+        vehicle.IsOnline = isOnline;
+        if (!isOnline)
+        {
+            bool wasActive = vehicle.Status == VehicleStatus.Running || vehicle.Status == VehicleStatus.Paused;
+            vehicle.CurrentSpeed = 0.0;
+            vehicle.CurrentAngularVelocity = 0.0;
+            DropOfflineTrafficHold(vehicle);
+            if (wasActive)
+            {
+                vehicle.Status = VehicleStatus.Fault;
+            }
+            foreach (var other in Vehicles.Values)
+            {
+                if (other.BlockedByVehicleId == vehicle.Id)
+                {
+                    other.BlockedByVehicleId = null;
+                }
+                if (other.CarFollowingTargetVehicleId == vehicle.Id)
+                {
+                    other.CarFollowingTargetVehicleId = null;
+                    other.CarFollowingTargetSpeed = null;
+                }
+            }
+        }
+        DecisionLogger?.Record(
+            DecisionCategory.ResourceLease,
+            vehicle.Id,
+            isOnline ? "VehicleOnline" : "VehicleOffline",
+            "Accepted",
+            isOnline ? "车辆已上线，恢复心跳与调度监管" : "车辆已离线，立即释放所有节点、边与交管区资源");
         return true;
     }
 
@@ -210,7 +295,8 @@ public partial class DispatchEngine
         double? length = null,
         double? width = null,
         double? maxSpeed = null,
-        string? homeNodeId = null)
+        string? homeNodeId = null,
+        bool? ignoreResource = null)
     {
         if (!Vehicles.TryGetValue(vehicleId, out var vehicle)) return false;
 
@@ -236,6 +322,10 @@ public partial class DispatchEngine
                 if (node.Type != NodeType.StandbyPoint && node.Type != NodeType.ChargePoint) return false;
                 vehicle.HomeNodeId = node.Id;
             }
+        }
+        if (ignoreResource.HasValue)
+        {
+            SetVehicleIgnoreResourceReservation(vehicle.Id, ignoreResource.Value);
         }
 
         return true;
@@ -613,7 +703,7 @@ public partial class DispatchEngine
             return;
         }
 
-        // 异常矩阵：检查车辆通信心跳 (超时 > 5.0 秒判定掉线，挂起任务并在原位维持路权防撞)
+        // 异常矩阵：心跳超时判定掉线。离线车辆交出路径、互斥区和时空窗，不再占路。
         CheckVehicleHeartbeats();
 
         // 根据仿真倍速缩放动力学步长，确保 2x/5x 倍速时车辆运行真实加速
@@ -623,6 +713,13 @@ public partial class DispatchEngine
         // 2. 车辆动力学与路径前瞻预约
         foreach (var vehicle in Vehicles.Values)
         {
+            if (!vehicle.IsEnabled || !vehicle.IsOnline)
+            {
+                vehicle.CurrentSpeed = 0;
+                if (HoldsTraffic(vehicle)) DropOfflineTrafficHold(vehicle);
+                continue;
+            }
+
             AccumulateOrderMetrics(vehicle, effectiveDt);
 
             if (vehicle.Status == VehicleStatus.Running)
@@ -678,6 +775,11 @@ public partial class DispatchEngine
                 _dynamics.StepSimulation(vehicle, effectiveDt, Clock.CurrentTimeUtc);
                 UpdateCurrentPathAndNodes(vehicle);
             }
+            else if (vehicle.WaitUntilTime.HasValue && vehicle.ActionPhase is "LiftingUp" or "PuttingDown")
+            {
+                // 取/放货驻留中：车不动，机械臂动作进度按工步时长积分
+                _dynamics.StepSimulation(vehicle, effectiveDt, Clock.CurrentTimeUtc);
+            }
             else if (vehicle.Status == VehicleStatus.Charging)
             {
                 _dynamics.StepSimulation(vehicle, effectiveDt, Clock.CurrentTimeUtc);
@@ -687,6 +789,7 @@ public partial class DispatchEngine
                 {
                     vehicle.Status = VehicleStatus.Idle;
                     vehicle.Bms.IsCharging = false;
+                    if (vehicle.ActionPhase == "Charging") vehicle.ActionPhase = "Idle";
 
                     if (!string.IsNullOrEmpty(vehicle.AssignedOrderId) &&
                         Orders.TryGetValue(vehicle.AssignedOrderId, out var chgOrder))
@@ -833,6 +936,7 @@ public partial class DispatchEngine
             vehicle.ClearRoute();
             vehicle.WaitUntilTime = null;
             vehicle.AssignedOrderId = null;
+            vehicle.FinishAction();
             DecisionLogger?.Record(DecisionCategory.OrderDispatch, vehicle.Id, "ReleaseVehicle", "Success",
                 $"订单 {order?.OrderSerial ?? orderId} 已{(order == null ? "不存在" : order.Status switch { OrderStatus.Cancelled => "取消", OrderStatus.Failed => "失败", _ => "结束" })}，车辆已释放并恢复待命");
         }
@@ -924,6 +1028,27 @@ public partial class DispatchEngine
         ReservationManager.ReleaseSegment(vehicleId, pathId);
     }
 
+    /// <summary>停用车辆立刻交出路径、互斥区和时空窗，并不再作为走廊障碍。</summary>
+    private void DropOfflineTrafficHold(VehicleAggregate vehicle)
+    {
+        ReleaseAllReservations(vehicle);
+        vehicle.ClearRoute();
+        vehicle.CurrentPathId = null;
+        vehicle.CurrentItinerary = null;
+        vehicle.BlockedByVehicleId = null;
+        vehicle.CarFollowingTargetVehicleId = null;
+        vehicle.CarFollowingTargetSpeed = null;
+    }
+
+    private static bool HoldsTraffic(VehicleAggregate vehicle) =>
+        vehicle.Status == VehicleStatus.Running
+        || vehicle.TrajectoryPoints.Count > 0
+        || vehicle.ReservedPathIds.Count > 0
+        || !string.IsNullOrEmpty(vehicle.CurrentPathId)
+        || !string.IsNullOrEmpty(vehicle.ClaimedMutexZoneId)
+        || vehicle.CurrentItinerary != null
+        || !string.IsNullOrEmpty(vehicle.BlockedByVehicleId);
+
     public void ReleaseAllReservations(VehicleAggregate vehicle)
     {
         ReservationManager.ReleaseAll(vehicle.Id);
@@ -957,7 +1082,7 @@ public partial class DispatchEngine
         if (!bypassing) follower.BumperOverrideUntil = null;
 
         var otherRunningVehicles = Vehicles.Values
-            .Where(v => v.Id != follower.Id && v.Status != VehicleStatus.Charging)
+            .Where(v => v.Id != follower.Id && v.IsEnabled && v.IsOnline && v.Status != VehicleStatus.Charging && !v.IgnoreResourceReservation)
             .ToList();
 
         foreach (var other in otherRunningVehicles)
@@ -1020,14 +1145,30 @@ public partial class DispatchEngine
     private const double BumperChainStallThresholdSec = 45.0;
     private const double BumperOverrideSec = 8.0;
 
-    private string? BumperBlockerOf(VehicleAggregate vehicle) =>
-        vehicle.Status == VehicleStatus.Running && vehicle.CarFollowingTargetSpeed is < 0.01 ? vehicle.CarFollowingTargetVehicleId : null;
+    private string? BumperBlockerOf(VehicleAggregate vehicle)
+    {
+        if (vehicle.Status == VehicleStatus.Running && vehicle.CarFollowingTargetSpeed is < 0.01)
+        {
+            var targetId = vehicle.CarFollowingTargetVehicleId;
+            if (targetId != null && Vehicles.TryGetValue(targetId, out var tv) && (tv.IgnoreResourceReservation || !tv.IsOnline))
+            {
+                return null;
+            }
+            return targetId;
+        }
+        return null;
+    }
 
     /// <summary>车辆此刻停下来是在等谁：路权/互斥区占用者，或挡在前面的车辆（用于大屏提示和排障）。</summary>
     public string? GetBlockerId(VehicleAggregate vehicle)
     {
         if (vehicle.Status != VehicleStatus.Running || vehicle.CurrentSpeed >= 0.05) return null;
-        return vehicle.BlockedByVehicleId ?? BumperBlockerOf(vehicle);
+        var blocker = vehicle.BlockedByVehicleId ?? BumperBlockerOf(vehicle);
+        if (blocker != null && Vehicles.TryGetValue(blocker, out var bv) && (bv.IgnoreResourceReservation || !bv.IsOnline))
+        {
+            return null;
+        }
+        return blocker;
     }
 
     private readonly ConcurrentDictionary<string, string> _lastClaimDenial = new();
@@ -1216,7 +1357,7 @@ public partial class DispatchEngine
     private void ArbitrateTraffic()
     {
         var sw = Stopwatch.StartNew();
-        var running = Vehicles.Values.Where(v => v.Status == VehicleStatus.Running).ToList();
+        var running = Vehicles.Values.Where(v => v.IsEnabled && v.IsOnline && v.Status == VehicleStatus.Running && !v.IgnoreResourceReservation).ToList();
         var cycles = _deadlockDetector.DetectDeadlocks(
             running,
             ReservationManager.GetActiveEdgeOccupancies(),
@@ -1480,45 +1621,39 @@ public partial class DispatchEngine
             .Where(IsDispatchEligible)
             .ToList();
 
-        foreach (var order in queuedOrders)
+        if (availableVehicles.Count == 0) return;
+
+        // 基于 Kuhn-Munkres (Hungarian 二分图最优匹配) 算法求解多车-多任务全局最小成本匹配
+        var assignments = _taskDispatcher.ComputeOptimalAssignments(
+            availableVehicles,
+            queuedOrders,
+            Graph,
+            Clock.CurrentTimeUtc);
+
+        foreach (var match in assignments)
         {
-            if (availableVehicles.Count == 0) break;
+            if (!Orders.TryGetValue(match.OrderId, out var order) || order.Status != OrderStatus.Queued)
+                continue;
 
-            VehicleAggregate? selectedVehicle = null;
+            if (!Vehicles.TryGetValue(match.VehicleId, out var selectedVehicle) || !IsDispatchEligible(selectedVehicle))
+                continue;
 
-            if (!string.IsNullOrEmpty(order.BindVehicleId))
-            {
-                selectedVehicle = availableVehicles.FirstOrDefault(v => v.Id == order.BindVehicleId);
-            }
-            else
-            {
-                var firstStep = order.CurrentStep;
-                if (firstStep != null)
-                {
-                    var targetNode = Graph.GetNode(firstStep.TargetNodeId);
-                    if (targetNode != null)
-                    {
-                        selectedVehicle = availableVehicles
-                            .Where(v => v.Bms.SocPercent > 20.0) // 低电车辆不分派长任务
-                            .OrderBy(v => v.Pose.DistanceTo(new Pose2D(targetNode.Position.X, targetNode.Position.Y, 0)))
-                            .FirstOrDefault();
-                    }
-                }
-                selectedVehicle ??= availableVehicles.FirstOrDefault(v => v.Bms.SocPercent > 20.0) ?? availableVehicles.FirstOrDefault();
-            }
+            // 派单瞬间订单可能刚被取消（HTTP 线程先改了状态）：转移失败就不再占用这台车
+            if (!Transition(order, OrderStatus.Assigned)) continue;
+            availableVehicles.Remove(selectedVehicle);
+            order.AssignedVehicleId = selectedVehicle.Id;
+            selectedVehicle.AssignedOrderId = order.Id;
+            order.StartedAt = Clock.CurrentTimeUtc;
 
-            if (selectedVehicle != null)
-            {
-                // 派单瞬间订单可能刚被取消（HTTP 线程先改了状态）：转移失败就不再占用这台车
-                if (!Transition(order, OrderStatus.Assigned)) continue;
-                availableVehicles.Remove(selectedVehicle);
-                order.AssignedVehicleId = selectedVehicle.Id;
-                selectedVehicle.AssignedOrderId = order.Id;
-                order.StartedAt = Clock.CurrentTimeUtc;
+            DecisionLogger?.Record(
+                DecisionCategory.OrderDispatch,
+                selectedVehicle.Id,
+                "KuhnMunkresMatch",
+                "Assigned",
+                $"KM全局匹配工单 {order.Id} (优先级 {order.Priority}, 预估空载距 {match.DistanceMeters:F1}m, 匹配代价 {match.MatchingCost:F1})");
 
-                OrderStarted?.Invoke(this, (order, selectedVehicle));
-                ExecuteNextStep(selectedVehicle, order);
-            }
+            OrderStarted?.Invoke(this, (order, selectedVehicle));
+            ExecuteNextStep(selectedVehicle, order);
         }
     }
 
@@ -1731,6 +1866,7 @@ public partial class DispatchEngine
             }
 
             vehicle.Status = VehicleStatus.Charging;
+            vehicle.ActionPhase = "Charging";
             OrderActionExecuting?.Invoke(this, (order, vehicle, step));
             // 真实快充闭环由 AdvanceTick 内 BMS 达到 85.0% 阈值驱动完成，绝不使用固定 20 秒提前切断
             return;
@@ -1844,10 +1980,74 @@ public partial class DispatchEngine
         else if (step.Action == ActionType.Wait || step.Action == ActionType.LiftUp ||
                  step.Action == ActionType.PutDown || step.Action == ActionType.CheckRfid)
         {
+            // RCS 握手闸门：Connected 模式下必须等放行/RFID 成功才进入 dwell
+            bool needsHandshake = step.RequiresActionPermission || step.RequiresRfidVerify;
+            if (needsHandshake)
+            {
+                if (!step.HandshakeRequested)
+                {
+                    step.HandshakeRequested = true;
+                    OrderActionExecuting?.Invoke(this, (order, vehicle, step));
+                }
+
+                bool waitingPermit = step.RequiresActionPermission && !step.IsActionPermitted;
+                bool waitingRfid = step.RequiresRfidVerify && !step.IsRfidVerified;
+                if (waitingPermit || waitingRfid)
+                {
+                    vehicle.Status = VehicleStatus.Paused;
+                    vehicle.CurrentSpeed = 0.0;
+                    vehicle.ActionPhase = waitingPermit ? "PermitWait" : "CheckingRfid";
+                    string waitMsg = waitingPermit && waitingRfid
+                        ? "等待 RCS 动作放行与 RFID 校验"
+                        : waitingPermit ? "等待 RCS 动作放行 (robot_permiss_start_action)" : "等待 RCS RFID 校验 (check_cargo_rfid)";
+                    Transition(order, OrderStatus.WaitingAction, waitMsg);
+                    long retryMs = Clock.CurrentTimestampMs + 500;
+                    ScheduleOrderEvent(order.Id, retryMs, () =>
+                    {
+                        if (!order.IsFinished && order.CurrentStepIndex < order.Steps.Count &&
+                            ReferenceEquals(order.Steps[order.CurrentStepIndex], step))
+                        {
+                            // 仍未通过则再次请求（覆盖迟到/失败重试）
+                            if ((step.RequiresActionPermission && !step.IsActionPermitted) ||
+                                (step.RequiresRfidVerify && !step.IsRfidVerified))
+                            {
+                                OrderActionExecuting?.Invoke(this, (order, vehicle, step));
+                            }
+                            ExecuteNextStep(vehicle, order);
+                        }
+                    });
+                    return;
+                }
+            }
+            else
+            {
+                OrderActionExecuting?.Invoke(this, (order, vehicle, step));
+            }
+
             vehicle.Status = VehicleStatus.Paused;
             vehicle.WaitUntilTime = Clock.CurrentTimeUtc.AddSeconds(step.DwellSec);
 
-            OrderActionExecuting?.Invoke(this, (order, vehicle, step));
+            // 向外发布真实的作业阶段与车载储位，机械臂动画、车辆详情都以此为准
+            vehicle.ActionProgress = 0.0;
+            vehicle.ActionDurationSec = step.DwellSec;
+            vehicle.ActionSlotIndex = -1;
+            switch (step.Action)
+            {
+                case ActionType.LiftUp:
+                    vehicle.ActionPhase = "LiftingUp";
+                    vehicle.ActionSlotIndex = vehicle.FirstEmptySlot();
+                    break;
+                case ActionType.PutDown:
+                    vehicle.ActionPhase = "PuttingDown";
+                    vehicle.ActionSlotIndex = vehicle.FindSlotForPlace(step.CargoId);
+                    break;
+                case ActionType.CheckRfid:
+                    vehicle.ActionPhase = "CheckingRfid";
+                    break;
+                default:
+                    vehicle.ActionPhase = "Waiting";
+                    break;
+            }
 
             long triggerMs = Clock.CurrentTimestampMs + (long)(step.DwellSec * 1000);
             ScheduleOrderEvent(order.Id, triggerMs, () =>
@@ -1857,7 +2057,6 @@ public partial class DispatchEngine
 
                 if (step.Action == ActionType.LiftUp)
                 {
-                    vehicle.HoldingPayload = true;
                     var pickSlot = ResolveStorageSlot(step, order, forDrop: false);
 
                     // 载具编码：工步明确指定的优先；否则取货位上实际停放的载具；都没有再退回订单默认值
@@ -1866,7 +2065,20 @@ public partial class DispatchEngine
                         : (!string.IsNullOrEmpty(pickSlot?.OccupiedCarrierId)
                             ? pickSlot!.OccupiedCarrierId!
                             : (!string.IsNullOrEmpty(order.CargoSerial) ? order.CargoSerial : "CARRIER-DEF"));
-                    vehicle.PayloadCarrierId = carrierId;
+
+                    int slotIndex = vehicle.ActionSlotIndex >= 0 ? vehicle.ActionSlotIndex : vehicle.FirstEmptySlot();
+                    if (slotIndex >= 0)
+                    {
+                        vehicle.LoadSlot(slotIndex, carrierId);
+                    }
+                    else
+                    {
+                        // 车载 8 个储位已满：没有位置可放，保留旧的单载货语义，同时留下决策记录
+                        vehicle.HoldingPayload = true;
+                        vehicle.PayloadCarrierId = carrierId;
+                        DecisionLogger?.Record(DecisionCategory.OrderDispatch, vehicle.Id, "OnboardRackFull", "Warning",
+                            $"车载 {VehicleAggregate.OnboardSlotCount} 个储位已满，载具 {carrierId} 未能占用独立储位");
+                    }
 
                     if (pickSlot != null)
                     {
@@ -1876,9 +2088,19 @@ public partial class DispatchEngine
                 }
                 else if (step.Action == ActionType.PutDown)
                 {
-                    vehicle.HoldingPayload = false;
-                    string carrierId = !string.IsNullOrEmpty(vehicle.PayloadCarrierId) ? vehicle.PayloadCarrierId : (!string.IsNullOrEmpty(step.CargoId) ? step.CargoId : (!string.IsNullOrEmpty(order.CargoSerial) ? order.CargoSerial : "CARRIER-DEF"));
-                    vehicle.PayloadCarrierId = null;
+                    int slotIndex = vehicle.ActionSlotIndex >= 0 ? vehicle.ActionSlotIndex : vehicle.FindSlotForPlace(step.CargoId);
+                    string? unloaded = slotIndex >= 0 ? vehicle.UnloadSlot(slotIndex) : null;
+                    if (slotIndex < 0)
+                    {
+                        // 车上没有登记储位（旧的单载货语义）：整体视为卸空
+                        vehicle.HoldingPayload = false;
+                    }
+
+                    string carrierId = !string.IsNullOrEmpty(unloaded)
+                        ? unloaded
+                        : (!string.IsNullOrEmpty(vehicle.PayloadCarrierId) ? vehicle.PayloadCarrierId
+                            : (!string.IsNullOrEmpty(step.CargoId) ? step.CargoId : (!string.IsNullOrEmpty(order.CargoSerial) ? order.CargoSerial : "CARRIER-DEF")));
+                    if (slotIndex < 0) vehicle.PayloadCarrierId = null;
 
                     var dropSlot = ResolveStorageSlot(step, order, forDrop: true);
                     if (dropSlot != null)
@@ -1888,6 +2110,7 @@ public partial class DispatchEngine
                     }
                 }
 
+                vehicle.FinishAction();
                 AdvanceAndContinue(vehicle, order);
             });
         }
@@ -1982,9 +2205,11 @@ public partial class DispatchEngine
                 // 心跳超时判定 (5.0 秒无响应判定为通信掉线)
                 if ((Clock.CurrentTimeUtc - v.LastHeartbeatUtc).TotalSeconds > HeartbeatTimeoutSeconds)
                 {
+                    bool wasActive = v.Status == VehicleStatus.Running || v.Status == VehicleStatus.Paused;
                     v.IsOnline = false;
                     v.CurrentSpeed = 0.0;
-                    if (v.Status == VehicleStatus.Running || v.Status == VehicleStatus.Paused)
+                    DropOfflineTrafficHold(v);
+                    if (wasActive)
                     {
                         v.Status = VehicleStatus.Fault;
                     }

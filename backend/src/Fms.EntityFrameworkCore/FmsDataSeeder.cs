@@ -643,9 +643,21 @@ public class FmsDataSeeder
             "ALTER TABLE Fms_Vehicles ADD COLUMN HomeNodeId TEXT;",
             "ALTER TABLE Fms_Vehicles ADD COLUMN CurrentNodeId TEXT;",
             "ALTER TABLE Fms_Vehicles ADD COLUMN LastHeartbeatUtc TEXT;",
+            "ALTER TABLE Fms_Vehicles ADD COLUMN IgnoreResourceReservation INTEGER DEFAULT 0;",
             "UPDATE Fms_Vehicles SET MapId = COALESCE(MapId, '') WHERE MapId IS NULL;",
             "UPDATE Fms_Vehicles SET MapName = COALESCE(MapName, '') WHERE MapName IS NULL;",
-            "UPDATE Fms_Vehicles SET DriveType = COALESCE(DriveType, 'Differential') WHERE DriveType IS NULL;"
+            "UPDATE Fms_Vehicles SET DriveType = COALESCE(DriveType, 'Differential') WHERE DriveType IS NULL;",
+            "ALTER TABLE Fms_LogEvents ADD COLUMN TaskSerial TEXT;",
+            "ALTER TABLE Fms_LogEvents ADD COLUMN VehicleId TEXT;",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_Timestamp ON Fms_LogEvents(Timestamp DESC);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_Category_Timestamp ON Fms_LogEvents(Category, Timestamp DESC);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_Source_Timestamp ON Fms_LogEvents(Source, Timestamp DESC);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_Level_Timestamp ON Fms_LogEvents(Level, Timestamp DESC);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_TaskSerial ON Fms_LogEvents(TaskSerial);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_VehicleId ON Fms_LogEvents(VehicleId);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_TraceId ON Fms_LogEvents(TraceId);",
+            "CREATE INDEX IF NOT EXISTS IX_Fms_LogEvents_Actor ON Fms_LogEvents(Actor);",
+            "DELETE FROM Fms_LogEvents WHERE Path LIKE '%/report_robot_status%' AND Success = 1;"
         };
 
         foreach (var sql in alterStatements)

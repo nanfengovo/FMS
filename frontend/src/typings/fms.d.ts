@@ -59,13 +59,32 @@ declare namespace Fms {
     currentOrderId?: string | null;
     assignedOrderId?: string | null;
     holdingPayload?: boolean;
+    payloadCarrierId?: string | null;
+    actionPhase?: string | null;
+    /** 当前取/放货动作进度 0~1（引擎按工步时长积分） */
+    actionProgress?: number;
+    /** 当前动作涉及的车载储位下标，没有动作时为 -1 */
+    actionSlotIndex?: number;
+    /** 车载旋转料架 8 个储位里的载具编码，空位为 null */
+    onboardSlots?: Array<string | null>;
+    onboardSlotCount?: number;
+    liftProgress?: number;
+    cargoType?: string | null;
+    currentPathId?: string | null;
+    isEstop?: boolean;
+    isPaused?: boolean;
     driveType: string;
     avoidance?: string;
     /** 车辆停下来在等谁：车辆编号，或互斥区等资源标识 */
     blockedBy?: string | null;
     isEnabled?: boolean;
     isOnline?: boolean;
+    online?: boolean;
     presenceOnline?: boolean;
+    /** 免除资源占用（人工移走场景下置为免占资源，不影响全局规划调度） */
+    ignoreResource?: boolean;
+    ignoreResourceReservation?: boolean;
+    isMovingBackward?: boolean;
     offlineReason?: 'disabled' | 'heartbeat_timeout' | string | null;
     lastHeartbeatUtc?: string | null;
     lastTelemetryUtc?: string | null;
@@ -258,22 +277,29 @@ declare namespace Fms {
     id: string;
     name: string;
     description: string;
-    vendor: string;
+    vendor?: string;
     rcsBaseUrl: string;
+    pushServerUrl?: string;
     useTypePrefixOnCallback: boolean;
-    defaultTaskTypePrefix: string;
+    defaultTaskTypePrefix?: string;
     optionCodeEnvelope: string;
     enableRfidCallback: boolean;
-    enablePassBoxInterlock: boolean;
-    enableMultiFloorElevator: boolean;
+    enablePassBoxInterlock?: boolean;
+    enableMultiFloorElevator?: boolean;
     pushEnabled: boolean;
+    /** Sandbox | Connected */
+    handshakeMode?: string;
+    alwaysRequestActionPermission?: boolean;
+    mapPackId?: string;
+    nodeAliases?: Record<string, string>;
+    defaultVehicleSerials?: string[];
     autoPermitInSimulation: boolean;
     autoRfidVerifiedInSimulation: boolean;
     cruiseSpeed: number;
     turningSpeed: number;
     creepSpeed: number;
-    acceleration: number;
-    deceleration: number;
+    acceleration?: number;
+    deceleration?: number;
     liftDurationSec: number;
     passBoxDwellSec: number;
     elevatorDwellSec: number;

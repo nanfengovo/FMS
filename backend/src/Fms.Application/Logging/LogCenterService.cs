@@ -119,31 +119,70 @@ public class LogCenterService : ILogCenterService
         if (!string.IsNullOrWhiteSpace(taskSerial))
         {
             var serial = taskSerial.Trim();
+            // Prefer indexed column (populated on insertion); fall back to LIKE only for legacy rows
             query = query.Where(item =>
-                (item.TraceId != null && item.TraceId.Contains(serial)) ||
-                item.Message.Contains(serial) ||
-                (item.Path != null && item.Path.Contains(serial)) ||
-                (item.PayloadJson != null && item.PayloadJson.Contains(serial)));
+                item.TaskSerial == serial ||
+                (item.TaskSerial == null && (
+                    (item.TraceId != null && item.TraceId.Contains(serial)) ||
+                    item.Message.Contains(serial) ||
+                    (item.Path != null && item.Path.Contains(serial)) ||
+                    (item.PayloadJson != null && item.PayloadJson.Contains(serial)))));
         }
         if (!string.IsNullOrWhiteSpace(vehicleId))
         {
             var vehicle = vehicleId.Trim();
+            // Prefer indexed column; fall back to LIKE only for legacy rows
             query = query.Where(item =>
-                item.Actor == vehicle ||
-                item.Actor.Contains(vehicle) ||
-                item.Message.Contains(vehicle) ||
-                (item.Path != null && item.Path.Contains(vehicle)) ||
-                (item.PayloadJson != null && item.PayloadJson.Contains(vehicle)));
+                item.VehicleId == vehicle ||
+                (item.VehicleId == null && (
+                    item.Actor == vehicle ||
+                    item.Actor.Contains(vehicle) ||
+                    item.Message.Contains(vehicle) ||
+                    (item.Path != null && item.Path.Contains(vehicle)) ||
+                    (item.PayloadJson != null && item.PayloadJson.Contains(vehicle)))));
         }
 
-        var total = await query.CountAsync(cancellationToken);
-        var rows = await query.OrderByDescending(item => item.Timestamp)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
+
+        int total;
+        List<LogEventRecord> rows;
+        var orderedQuery = query.OrderByDescending(item => item.Timestamp);
+
+        if (page == 1)
+        {
+            var fetched = await orderedQuery.Take(pageSize + 1).ToListAsync(cancellationToken);
+            if (fetched.Count <= pageSize)
+            {
+                total = fetched.Count;
+                rows = fetched;
+            }
+            else
+            {
+                rows = fetched.Take(pageSize).ToList();
+                total = await query.CountAsync(cancellationToken);
+            }
+        }
+        else
+        {
+            total = await query.CountAsync(cancellationToken);
+            rows = await orderedQuery
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync(cancellationToken);
+        }
+
         var items = rows.Select(ToView).ToArray();
         var lines = rows.Select(item => LogText.Format(item.Timestamp, item.Category, item.Level, item.Source, item.Actor, item.Method, item.Path, item.StatusCode, item.DurationMs, item.Message)).ToArray();
         return new LogQueryPage(items, total, lines);
+    }
+
+    public static bool IsHighFrequencyTelemetry(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+
+        return path.Contains("report_robot_status", StringComparison.OrdinalIgnoreCase) ||
+               path.StartsWith("/api/fms/simulation/summary", StringComparison.OrdinalIgnoreCase) ||
+               path.StartsWith("/api/fms/simulation/state", StringComparison.OrdinalIgnoreCase) ||
+               path.StartsWith("/api/fms/workflows/live", StringComparison.OrdinalIgnoreCase);
     }
 
     private static LogEventView ToView(LogEventRecord item) =>

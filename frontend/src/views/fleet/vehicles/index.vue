@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useAuth } from '@/hooks/business/auth';
-import { driveTypeLabel, formatTimestamp, nodeCaption, vehicleStatusLabel } from '@/utils/fms-display';
+import { actionPhaseLabel, driveTypeLabel, formatTimestamp, nodeCaption, vehicleStatusLabel } from '@/utils/fms-display';
 import { useSimulationStore } from '@/store/modules/simulation';
 import { useMapStore } from '@/store/modules/map';
 import { authFetch, fmsApi } from '@/service/api/fms';
@@ -46,6 +46,8 @@ const enabledFilter = ref<'all' | 'enabled' | 'disabled'>('all');
 const batteryFilter = ref<'all' | 'low' | 'charging'>('all');
 const savingLedger = ref(false);
 const togglingEnable = ref(false);
+const togglingIgnoreResource = ref(false);
+const togglingOnline = ref(false);
 
 const mapNodes = computed(() => mapStore.currentGraph?.nodes || []);
 
@@ -57,6 +59,160 @@ const parkNodeOptions = computed(() =>
       value: node.id
     }))
 );
+
+const allNodeOptions = computed(() =>
+  mapNodes.value.map(node => ({
+    label: `${node.name || node.id}（${node.type === 'ChargePoint' ? '充电点' : node.type === 'StandbyPoint' ? '待命点' : node.type || '工位'}）`,
+    value: node.id
+  }))
+);
+
+const vehicleTypeOptions = [
+  { label: '潜伏顶升机器人 (LATENT_LIFT_AMR)', value: 'LATENT_LIFT_AMR' },
+  { label: '重载辊筒对接机器人 (ROLLER_TRANSFER_AMR)', value: 'ROLLER_TRANSFER_AMR' },
+  { label: '多传感器巡检机器人 (INSPECTION_AMR)', value: 'INSPECTION_AMR' },
+  { label: '标准潜伏牵引式 (LATENT_AMR)', value: 'LATENT_AMR' },
+  { label: '无人平衡重叉车 (FORKLIFT_AMR)', value: 'FORKLIFT_AMR' }
+];
+
+const showCreateModal = ref(false);
+const creatingVehicle = ref(false);
+const deletingVehicle = ref(false);
+
+const createForm = reactive({
+  id: '',
+  name: '',
+  code: '',
+  vehicleType: 'LATENT_LIFT_AMR',
+  driveType: 'Differential',
+  initialNodeId: null as string | null,
+  homeNodeId: null as string | null,
+  maxSpeed: 1.5,
+  length: 1.2,
+  width: 0.8,
+  batteryPercent: 100,
+  isEnabled: true,
+  isOnline: true,
+  ignoreResourceReservation: false
+});
+
+async function openCreateModal() {
+  if (!checkPermission('Fms.Fleet.Teleop', '新增入网车辆')) return;
+  if (!simStore.vehicles.length) {
+    await simStore.pollSimulationState();
+  }
+  let nextIdx = 1;
+  while (simStore.vehicles.some(v => v.id.toLowerCase() === `amr-${String(nextIdx).padStart(3, '0')}`)) {
+    nextIdx++;
+  }
+  const suggestedId = `AMR-${String(nextIdx).padStart(3, '0')}`;
+  createForm.id = suggestedId;
+  createForm.code = suggestedId;
+  createForm.name = `${suggestedId} (潜伏顶升)`;
+  createForm.vehicleType = 'LATENT_LIFT_AMR';
+  createForm.driveType = 'Differential';
+  createForm.initialNodeId = parkNodeOptions.value[0]?.value || allNodeOptions.value[0]?.value || null;
+  createForm.homeNodeId = parkNodeOptions.value[0]?.value || null;
+  createForm.maxSpeed = 1.5;
+  createForm.length = 1.2;
+  createForm.width = 0.8;
+  createForm.batteryPercent = 100;
+  createForm.isEnabled = true;
+  createForm.isOnline = true;
+  createForm.ignoreResourceReservation = false;
+  showCreateModal.value = true;
+}
+
+async function handleCreateVehicle() {
+  if (!checkPermission('Fms.Fleet.Teleop', '新增入网车辆')) return;
+  const targetId = createForm.id.trim();
+  if (!targetId) {
+    window.$message?.error('请输入车辆编号或代号');
+    return;
+  }
+
+  const duplicate = simStore.vehicles.find(
+    v => v.id.toLowerCase() === targetId.toLowerCase() || (v.code && v.code.toLowerCase() === targetId.toLowerCase())
+  );
+  if (duplicate) {
+    let nextIdx = 1;
+    while (simStore.vehicles.some(v => v.id.toLowerCase() === `amr-${String(nextIdx).padStart(3, '0')}`)) {
+      nextIdx++;
+    }
+    const nextSuggested = `AMR-${String(nextIdx).padStart(3, '0')}`;
+    window.$message?.warning(`车号 [${targetId}] 在当前系统中已存在，系统已自动顺延推荐车号 [${nextSuggested}]，请确认后再次点击提交`);
+    createForm.id = nextSuggested;
+    createForm.code = nextSuggested;
+    createForm.name = `${nextSuggested} (潜伏顶升)`;
+    return;
+  }
+
+  creatingVehicle.value = true;
+  try {
+    const res = await fmsApi.createFleetVehicle({
+      id: targetId,
+      name: createForm.name.trim() || targetId,
+      code: createForm.code?.trim() || targetId,
+      vehicleType: createForm.vehicleType,
+      driveType: createForm.driveType,
+      initialNodeId: createForm.initialNodeId || undefined,
+      homeNodeId: createForm.homeNodeId || null,
+      maxSpeed: createForm.maxSpeed,
+      length: createForm.length,
+      width: createForm.width,
+      batteryPercent: createForm.batteryPercent,
+      isEnabled: createForm.isEnabled,
+      isOnline: createForm.isOnline,
+      ignoreResourceReservation: createForm.ignoreResourceReservation
+    });
+
+    if (res.success && res.item) {
+      window.$message?.success(`车辆 [${res.item.name || res.item.id}] 新增注册入网成功！已同步至 2D 拓扑地图与 3D 数字孪生！`);
+      showCreateModal.value = false;
+      await simStore.pollSimulationState();
+      selectedVehicleId.value = res.item.id;
+    } else {
+      window.$message?.error(res.error || '新增车辆失败');
+    }
+  } catch (e: any) {
+    window.$message?.error(e.message || '请求失败');
+  } finally {
+    creatingVehicle.value = false;
+  }
+}
+
+async function handleDeleteVehicle(vehicle: Fms.VehicleDto) {
+  if (!checkPermission('Fms.Fleet.Teleop', '删除车辆')) return;
+  if (vehicle.status.toLowerCase() === 'running') {
+    window.$message?.warning('该车辆正处于运行或执行任务状态，无法删除');
+    return;
+  }
+  window.$dialog?.warning({
+    title: '确认删除车辆',
+    content: `确定要注销并从系统永久删除车辆 [${vehicle.name || vehicle.id}] 吗？此操作将同步清除数据库记录。`,
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      deletingVehicle.value = true;
+      try {
+        const res = await fmsApi.deleteFleetVehicle(vehicle.id);
+        if (res.success) {
+          window.$message?.success(`车辆 ${vehicle.id} 已成功注销删除！`);
+          await simStore.pollSimulationState();
+          if (selectedVehicleId.value === vehicle.id) {
+            selectedVehicleId.value = simStore.vehicles[0]?.id || '';
+          }
+        } else {
+          window.$message?.error(res.error || '删除失败');
+        }
+      } catch (err: any) {
+        window.$message?.error(err.message || '删除请求失败');
+      } finally {
+        deletingVehicle.value = false;
+      }
+    }
+  });
+}
 
 function displayStatus(vehicle: Fms.VehicleDto) {
   if (vehicle.isEnabled === false || vehicle.offlineReason === 'disabled') return 'offline';
@@ -158,6 +314,10 @@ const ledgerDraft = reactive({
   homeNodeId: null as string | null
 });
 
+watch(selectedVehicleId, id => {
+  if (id && simStore.selectedVehicleId !== id) simStore.selectedVehicleId = id;
+});
+
 watch(
   () => selectedVehicle.value?.id,
   () => {
@@ -178,7 +338,8 @@ let timer: ReturnType<typeof setInterval> | null = null;
 onMounted(async () => {
   await mapStore.loadCurrentMap();
   await simStore.pollSimulationState();
-  if (!selectedVehicleId.value && simStore.vehicles[0]) selectedVehicleId.value = simStore.vehicles[0].id;
+  if (simStore.selectedVehicleId) selectedVehicleId.value = simStore.selectedVehicleId;
+  else if (!selectedVehicleId.value && simStore.vehicles[0]) selectedVehicleId.value = simStore.vehicles[0].id;
   timer = setInterval(() => {
     simStore.pollSimulationState();
   }, 1500);
@@ -306,6 +467,45 @@ async function handleToggleEnabled(enabled: boolean) {
   }
 }
 
+async function handleToggleIgnoreResource() {
+  if (!selectedVehicle.value) return;
+  const target = !selectedVehicle.value.ignoreResource;
+  togglingIgnoreResource.value = true;
+  try {
+    const data = await fmsApi.setVehicleIgnoreResource(selectedVehicle.value.id, target);
+    if (data.success) {
+      window.$message?.success(target ? '车辆已置为免占资源（人工移走，不影响全局规划调度）' : '车辆已恢复常规资源占用');
+      await simStore.pollSimulationState();
+    } else {
+      window.$message?.error(data.error || '设置免占资源失败');
+    }
+  } catch (e: any) {
+    window.$message?.error(e.message);
+  } finally {
+    togglingIgnoreResource.value = false;
+  }
+}
+
+async function handleToggleOnline() {
+  if (!selectedVehicle.value) return;
+  const isOnline = selectedVehicle.value.online !== false;
+  const target = !isOnline;
+  togglingOnline.value = true;
+  try {
+    const data = await fmsApi.setVehicleOnline(selectedVehicle.value.id, target);
+    if (data.success) {
+      window.$message?.success(target ? '车辆已恢复在线状态' : '车辆已置为离线状态（释放资源拓扑占用）');
+      await simStore.pollSimulationState();
+    } else {
+      window.$message?.error(data.error || '切换在线/离线状态失败');
+    }
+  } catch (e: any) {
+    window.$message?.error(e.message);
+  } finally {
+    togglingOnline.value = false;
+  }
+}
+
 function headingDeg(vehicle?: Fms.VehicleDto | null) {
   if (!vehicle?.pose) return 0;
   return ((vehicle.pose.theta || 0) * 180) / Math.PI;
@@ -319,6 +519,16 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
       <template #header-extra>
         <NSpace align="center" :size="8">
           <NTag size="small" round :bordered="false" type="info">当前角色: {{ currentRoleInfo.label }}</NTag>
+          <NButton
+            type="success"
+            size="small"
+            :disabled="!hasAuth('Fms.Fleet.Teleop')"
+            :title="hasAuth('Fms.Fleet.Teleop') ? '新增车辆入网注册' : '缺少权限 Fms.Fleet.Teleop'"
+            @click="openCreateModal"
+          >
+            <template #icon><div class="i-carbon-add" /></template>
+            新增车辆
+          </NButton>
           <NButton
             type="warning"
             size="small"
@@ -393,6 +603,7 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
               <th class="px-2 py-1.5 font-medium">目标点</th>
               <th class="px-2 py-1.5 font-medium">坐标</th>
               <th class="px-2 py-1.5 font-medium">任务</th>
+              <th class="px-2 py-1.5 font-medium">资源</th>
             </tr>
           </thead>
           <tbody>
@@ -401,7 +612,7 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
               :key="v.id"
               class="cursor-pointer border-t border-slate-100 dark:border-slate-800"
               :class="selectedVehicleId === v.id ? 'bg-blue-50/70 dark:bg-blue-900/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'"
-              @click="selectedVehicleId = v.id"
+              @click="selectedVehicleId = v.id; simStore.selectedVehicleId = v.id"
             >
               <td class="px-2 py-1.5 font-mono">{{ v.code || v.id }}</td>
               <td class="px-2 py-1.5 font-medium text-slate-800 dark:text-slate-200">{{ v.name }}</td>
@@ -423,9 +634,14 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
               <td class="px-2 py-1.5 font-mono">{{ v.targetNodeId ? nodeCaption(v.targetNodeId, mapNodes) : '-' }}</td>
               <td class="px-2 py-1.5 font-mono">{{ (v.pose?.x ?? 0).toFixed(1) }}, {{ (v.pose?.y ?? 0).toFixed(1) }}</td>
               <td class="px-2 py-1.5 font-mono">{{ v.currentOrderId || '—' }}</td>
+              <td class="px-2 py-1.5">
+                <NTag v-if="v.ignoreResource" size="tiny" type="warning">免占</NTag>
+                <NTag v-else-if="v.online === false" size="tiny" type="default">离线释放</NTag>
+                <NTag v-else size="tiny" type="info">占用</NTag>
+              </td>
             </tr>
             <tr v-if="visibleVehicles.length === 0">
-              <td class="px-2 py-6 text-center text-slate-400" colspan="9">没有符合筛选条件的车辆</td>
+              <td class="px-2 py-6 text-center text-slate-400" colspan="10">没有符合筛选条件的车辆</td>
             </tr>
           </tbody>
         </table>
@@ -439,6 +655,9 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
             </NTag>
             <NTag size="tiny" :type="selectedVehicle.isEnabled === false ? 'default' : 'success'">
               {{ presenceLabel(selectedVehicle) }}
+            </NTag>
+            <NTag v-if="selectedVehicle.ignoreResource" size="tiny" type="warning">
+              免占资源
             </NTag>
           </NSpace>
         </template>
@@ -482,6 +701,24 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
               >
                 停用
               </NButton>
+              <NButton
+                size="small"
+                :type="selectedVehicle.ignoreResource ? 'info' : 'warning'"
+                :title="canEditLedger ? '车辆损坏人工移走时，设为免占资源释放路网占用' : ledgerPermissionHint"
+                :loading="togglingIgnoreResource"
+                @click="handleToggleIgnoreResource"
+              >
+                {{ selectedVehicle.ignoreResource ? '恢复资源占用' : '免占资源(人工移走)' }}
+              </NButton>
+              <NButton
+                size="small"
+                :type="selectedVehicle.online === false ? 'success' : 'default'"
+                :title="canEditLedger ? '模拟车辆上线/掉线离线' : ledgerPermissionHint"
+                :loading="togglingOnline"
+                @click="handleToggleOnline"
+              >
+                {{ selectedVehicle.online === false ? '模拟上线' : '模拟离线' }}
+              </NButton>
             </div>
           </div>
           <div class="space-y-2 text-xs">
@@ -518,7 +755,19 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
                 placeholder="从待命点/充电点选择"
               />
             </div>
-            <div class="flex justify-end pt-1">
+            <div class="flex justify-between items-center pt-1">
+              <NButton
+                size="small"
+                type="error"
+                quaternary
+                :disabled="!canEditLedger || !selectedVehicle || selectedVehicle.status.toLowerCase() === 'running'"
+                :title="canEditLedger ? '注销并从系统删除此车辆' : ledgerPermissionHint"
+                :loading="deletingVehicle"
+                @click="selectedVehicle && handleDeleteVehicle(selectedVehicle)"
+              >
+                <template #icon><div class="i-carbon-trash-can" /></template>
+                删除车辆
+              </NButton>
               <NButton
                 size="small"
                 type="primary"
@@ -618,7 +867,11 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
             <div class="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/60 rounded border border-slate-200 dark:border-slate-800">
               <div>
                 <div class="font-bold text-sm text-slate-800 dark:text-slate-200">{{ selectedVehicle.name }} (ID: {{ selectedVehicle.id }})</div>
-                <div class="text-[11px] text-gray-500 mt-0.5">当前位置: ({{ selectedVehicle.pose?.x?.toFixed(1) || 0 }}m, {{ selectedVehicle.pose?.y?.toFixed(1) || 0 }}m) | 状态: {{ vehicleStatusLabel(selectedVehicle.status) }}</div>
+                <div class="text-[11px] text-gray-500 mt-0.5">
+                  站点 {{ nodeCaption(selectedVehicle.currentNodeId, mapNodes) }} ·
+                  ({{ selectedVehicle.pose?.x?.toFixed(2) || 0 }}m, {{ selectedVehicle.pose?.y?.toFixed(2) || 0 }}m) ·
+                  {{ vehicleStatusLabel(selectedVehicle.status) }} / {{ actionPhaseLabel(selectedVehicle.actionPhase) }}
+                </div>
               </div>
               <NTag size="small" :type="selectedVehicle.batteryPercent <= 20 ? 'error' : 'success'">
                 {{ selectedVehicle.batteryPercent?.toFixed(1) || 100 }}% SOC
@@ -682,5 +935,116 @@ function headingDeg(vehicle?: Fms.VehicleDto | null) {
         </NCard>
       </div>
     </NCard>
+
+    <!-- 新增车辆入网注册 Modal -->
+    <NModal
+      v-model:show="showCreateModal"
+      preset="card"
+      title="新增车辆 / AMR 注册入网"
+      style="width: 620px"
+      size="medium"
+      :segmented="{ content: 'soft', footer: 'soft' }"
+    >
+      <div class="space-y-4 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车辆编号 / ID <span class="text-rose-500">*</span></label>
+            <NInput v-model:value="createForm.id" placeholder="如 AMR-004" size="small" />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车辆名称</label>
+            <NInput v-model:value="createForm.name" placeholder="如 AMR-004 (潜伏顶升)" size="small" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车体类型</label>
+            <NSelect v-model:value="createForm.vehicleType" :options="vehicleTypeOptions" size="small" />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">底盘驱动类型</label>
+            <NSelect v-model:value="createForm.driveType" :options="driveTypeOptions" size="small" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">初始部署工位 / 站点</label>
+            <NSelect
+              v-model:value="createForm.initialNodeId"
+              :options="allNodeOptions"
+              filterable
+              placeholder="选择初始地图站点"
+              size="small"
+            />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">专属待命 / 充电停靠点</label>
+            <NSelect
+              v-model:value="createForm.homeNodeId"
+              :options="parkNodeOptions"
+              filterable
+              clearable
+              placeholder="可选：专属待命/充电点"
+              size="small"
+            />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">最大线速度 (m/s)</label>
+            <NInputNumber v-model:value="createForm.maxSpeed" :min="0.2" :max="4.0" :step="0.1" size="small" />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车长 (m)</label>
+            <NInputNumber v-model:value="createForm.length" :min="0.5" :max="4.0" :step="0.1" size="small" />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车宽 (m)</label>
+            <NInputNumber v-model:value="createForm.width" :min="0.4" :max="3.0" :step="0.1" size="small" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">初始电量 (%)</label>
+            <NInputNumber v-model:value="createForm.batteryPercent" :min="5" :max="100" :step="5" size="small" />
+          </div>
+          <div>
+            <label class="block mb-1 text-slate-500 font-medium">车体代号 (Code)</label>
+            <NInput v-model:value="createForm.code" placeholder="如 AMR-004" size="small" />
+          </div>
+        </div>
+
+        <div class="rounded bg-slate-50 p-3 dark:bg-slate-800/40 space-y-2 border border-slate-200 dark:border-slate-800">
+          <div class="flex items-center justify-between">
+            <span class="text-slate-600 dark:text-slate-300">系统启用状态 (启用后可分配任务)</span>
+            <NSwitch v-model:value="createForm.isEnabled" size="small" />
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-slate-600 dark:text-slate-300">虚拟通信在线 (建立模拟心跳链路)</span>
+            <NSwitch v-model:value="createForm.isOnline" size="small" />
+          </div>
+          <div class="flex items-center justify-between">
+            <div>
+              <span class="text-slate-600 dark:text-slate-300">免占资源独占 (人工移走/故障不挡路)</span>
+              <p class="text-[10px] text-slate-400">开启后该车在地图虚线显示，不占用时空网格与站点互斥锁</p>
+            </div>
+            <NSwitch v-model:value="createForm.ignoreResourceReservation" size="small" />
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <NButton size="small" @click="showCreateModal = false">取消</NButton>
+          <NButton type="primary" size="small" :loading="creatingVehicle" @click="handleCreateVehicle">
+            确认新增入网
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>

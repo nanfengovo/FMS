@@ -1,3 +1,11 @@
 # Local industrial simulation database. It is hundreds of megabytes and exceeds GitHub's file limit.
 backend/src/Fms.HttpApi.Host/fms_industrial.db
 backend/src/Fms.HttpApi.Host/fms_industrial.db-*
+
+*.sourcelink.json
+.agents/
+.DS_Store
+.run/logs/*.log
+.run/*.pid
+**/bin/Debug/**
+**/obj/Debug/**

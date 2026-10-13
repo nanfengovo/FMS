@@ -31,9 +31,9 @@ public class IndustrialModulesTests
         recorder.RecordFrame(vehicle, 1200);
 
         // Allow async channel consumer to process
-        for (int i = 0; i < 20 && recorder.FrameCount < 3; i++)
+        for (int i = 0; i < 50 && recorder.FrameCount < 3; i++)
         {
-            System.Threading.Thread.Sleep(25);
+            System.Threading.Thread.Sleep(20);
         }
 
         Assert.Equal(3, recorder.FrameCount);

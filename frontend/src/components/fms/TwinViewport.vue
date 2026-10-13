@@ -3,6 +3,11 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { useThemeStore } from '@/store/modules/theme';
+import { visualVehicleStatus } from '@/utils/fms-display';
+import { TwinKit } from './twin/kit';
+import { VehicleView, LOD } from './twin/vehicle-view';
+import { SceneRig, buildLidarWalls } from './twin/environment';
+import { classifyByName, createEquipment, setLamp, type EquipmentInstance, type EquipmentKind } from './twin/equipment';
 
 const props = defineProps<{
   graph?: Fms.MapGraphDto | null;
@@ -19,6 +24,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-vehicle': [id: string | null];
   'select-node': [id: string | null];
+  'select-path': [id: string | null];
+  'release-follow': [];
 }>();
 
 type Kind = 'charge' | 'job' | 'standby' | 'pullover' | 'landmark';
@@ -50,7 +57,24 @@ let hemi: any = null;
 let sun: any = null;
 let fill: any = null;
 
-const vehicles = new Map<string, any>();
+const vehicles = new Map<string, VehicleView>();
+const kit = new TwinKit();
+let sceneRig: SceneRig | null = null;
+let lidarWalls: any = null;
+const equipment = new Map<string, EquipmentInstance>();
+const focusPoint = new THREE.Vector3();
+const viewDir = new THREE.Vector3();
+const flightFromPos = new THREE.Vector3();
+const flightToPos = new THREE.Vector3();
+const flightFromTarget = new THREE.Vector3();
+const flightToTarget = new THREE.Vector3();
+let followId: string | null = null;
+let pendingFocusId: string | null = null;
+let flightT = 1;
+let flightDur = 0.8;
+let lastCameraMs = performance.now();
+let clockSec = 0;
+let lastTick = performance.now();
 const nodeRecs: NodeRec[] = [];
 const nodeById = new Map<string, NodeRec>();
 const nodeMeshes: any[] = [];
@@ -276,6 +300,7 @@ function toneColor(tone: string, colors: ReturnType<typeof palette>) {
 
 function applyTheme() {
   const dark = themeStore.darkMode;
+  sceneRig?.setTheme(dark);
   const colors = palette(dark);
   if (scene) {
     scene.background = new THREE.Color(colors.bg);
@@ -286,23 +311,6 @@ function applyTheme() {
       scene.fog.near = far * 0.2;
       scene.fog.far = far;
     }
-  }
-  if (ambient) {
-    ambient.color.setHex(colors.ambient);
-    ambient.intensity = colors.ambientIntensity;
-  }
-  if (hemi) {
-    hemi.color.setHex(colors.hemiSky);
-    hemi.groundColor.setHex(colors.hemiGround);
-    hemi.intensity = colors.hemiIntensity;
-  }
-  if (sun) {
-    sun.color.setHex(colors.sun);
-    sun.intensity = colors.sunIntensity;
-  }
-  if (fill) {
-    fill.color.setHex(colors.fill);
-    fill.intensity = colors.fillIntensity;
   }
   if (floorGrid) {
     const mats = Array.isArray(floorGrid.material) ? floorGrid.material : [floorGrid.material];
@@ -337,7 +345,7 @@ function applyTheme() {
     const next = tone ? toneColor(tone, colors) : undefined;
     if (next !== undefined && obj.material?.color) obj.material.color.setHex(next);
   });
-  for (const group of vehicles.values()) group.userData.sig = '';
+  for (const view of vehicles.values()) view.invalidateTheme();
   for (const slot of labelSlots) slot.key = '';
 }
 
@@ -373,79 +381,140 @@ function wheelMesh() {
   return group;
 }
 
-function createVehicle(driveType: string | number | undefined) {
+function linkMesh(name: string, length: number, thick: number, material: any) {
+  const mesh = new THREE.Mesh(
+    sharedGeo(name, () => new THREE.BoxGeometry(length, thick, thick)),
+    material
+  );
+  mesh.position.x = length / 2;
+  return mesh;
+}
+
+/** 半导体洁净室协作 AMR：差速底盘 + 立柱 + 折叠机械臂 + FOUP。 */
+function createVehicle(_driveType: string | number | undefined) {
   ensureShared();
-  const spec = vehicleSpec(driveType);
   const group = new THREE.Group();
-  const chassis = new THREE.Mesh(
-    sharedGeo(`chassis:${spec.layout}`, () => new THREE.BoxGeometry(spec.length * 0.94, 0.13, spec.width * 0.7)),
+  const shell = new THREE.Mesh(
+    sharedGeo('amr-shell', () => new THREE.BoxGeometry(1.12, 0.22, 0.68)),
     shared.body
   );
-  chassis.position.set(0, 0.155, 0);
-  chassis.name = 'body';
-  const deck = new THREE.Mesh(
-    sharedGeo(`deck:${spec.layout}`, () => new THREE.BoxGeometry(spec.length * 0.66, 0.05, spec.width * 0.56)),
+  shell.position.set(0, 0.2, 0);
+  shell.name = 'body';
+  const skirt = new THREE.Mesh(
+    sharedGeo('amr-skirt', () => new THREE.BoxGeometry(1.16, 0.05, 0.72)),
     shared.deck
   );
-  deck.position.set(-spec.length * 0.04, 0.235, 0);
-  const mark = new THREE.Mesh(chevronGeometry(), shared.heading);
-  mark.position.set(spec.length * 0.1, 0.275, 0);
-  mark.scale.set(0.5, 0.5, 0.5);
-  const lamp = new THREE.Mesh(
-    sharedGeo(`lamp:${spec.layout}`, () => new THREE.BoxGeometry(spec.length * 0.07, 0.03, spec.width * 0.34)),
-    new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.04, emissiveIntensity: 0.42 })
+  skirt.position.set(0, 0.1, 0);
+  const lidar = new THREE.Mesh(
+    sharedGeo('amr-lidar', () => new THREE.CylinderGeometry(0.07, 0.07, 0.06, 12)),
+    shared.heading
   );
-  lamp.position.set(spec.length * 0.45, 0.19, 0);
+  lidar.position.set(0.42, 0.35, 0);
+  const lamp = new THREE.Mesh(
+    sharedGeo('amr-lamp', () => new THREE.BoxGeometry(0.08, 0.035, 0.22)),
+    new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.05, emissiveIntensity: 0.7 })
+  );
+  lamp.position.set(0.56, 0.24, 0);
   lamp.name = 'lamp';
-  const spots: Array<[number, number]> =
-    spec.layout === 'steer'
-      ? [[spec.length * 0.36, 0], [-spec.length * 0.3, spec.width * 0.4], [-spec.length * 0.3, -spec.width * 0.4]]
-      : [
-          [spec.length * 0.32, spec.width * 0.42],
-          [spec.length * 0.32, -spec.width * 0.42],
-          [-spec.length * 0.32, spec.width * 0.42],
-          [-spec.length * 0.32, -spec.width * 0.42]
-        ];
-  for (const [x, z] of spots) {
+  for (const [x, z] of [
+    [0.34, 0.3],
+    [0.34, -0.3],
+    [-0.34, 0.3],
+    [-0.34, -0.3]
+  ] as Array<[number, number]>) {
     const wheel = wheelMesh();
     wheel.position.set(x, 0.09, z);
     group.add(wheel);
   }
-  const cargo = new THREE.Group();
-  cargo.name = 'cargo';
-  const pallet = new THREE.Mesh(
-    sharedGeo(`pallet:${spec.layout}`, () => new THREE.BoxGeometry(spec.length * 0.48, 0.03, spec.width * 0.58)),
-    shared.pallet
+
+  const mast = new THREE.Mesh(
+    sharedGeo('amr-mast', () => new THREE.BoxGeometry(0.1, 0.62, 0.1)),
+    shared.deck
   );
-  pallet.position.set(-spec.length * 0.02, 0.33, 0);
-  const crate = new THREE.Mesh(
-    sharedGeo(`crate:${spec.layout}`, () => new THREE.BoxGeometry(spec.length * 0.36, 0.18, spec.width * 0.44)),
+  mast.position.set(-0.28, 0.62, 0);
+
+  const shoulder = new THREE.Group();
+  shoulder.name = 'shoulder';
+  shoulder.position.set(-0.28, 0.96, 0);
+  shoulder.add(linkMesh('amr-upper', 0.38, 0.055, shared.body));
+  const elbow = new THREE.Group();
+  elbow.name = 'elbow';
+  elbow.position.set(0.38, 0, 0);
+  elbow.add(linkMesh('amr-fore', 0.32, 0.045, shared.deck));
+  const wrist = new THREE.Group();
+  wrist.name = 'wrist';
+  wrist.position.set(0.32, 0, 0);
+  const gripper = new THREE.Mesh(
+    sharedGeo('amr-grip', () => new THREE.BoxGeometry(0.08, 0.05, 0.14)),
+    shared.heading
+  );
+  gripper.position.x = 0.05;
+  const cargo = new THREE.Mesh(
+    sharedGeo('amr-foup', () => new THREE.BoxGeometry(0.26, 0.3, 0.26)),
     shared.crate
   );
-  crate.position.set(-spec.length * 0.02, 0.44, 0);
-  cargo.add(pallet, crate);
+  cargo.name = 'cargo';
+  cargo.position.set(0.16, -0.12, 0);
   cargo.visible = false;
+  wrist.add(gripper, cargo);
+  elbow.add(wrist);
+  shoulder.add(elbow);
+
   const outline = new THREE.LineSegments(
-    sharedGeo(`outline:${spec.layout}`, () => {
-      const box = new THREE.BoxGeometry(spec.length * 1.08, 0.5, spec.width * 1.08);
+    sharedGeo('amr-outline', () => {
+      const box = new THREE.BoxGeometry(1.28, 1.15, 0.86);
       const edges = new THREE.EdgesGeometry(box);
       box.dispose();
       return edges;
     }),
     shared.outline
   );
-  outline.position.y = 0.24;
+  outline.position.y = 0.55;
   outline.name = 'outline';
   outline.visible = false;
-  const ring = new THREE.Mesh(sharedGeo('ring', () => new THREE.RingGeometry(0.62, 0.76, 32)), shared.ring);
+  const ring = new THREE.Mesh(sharedGeo('ring', () => new THREE.RingGeometry(0.72, 0.84, 32)), shared.ring);
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.028;
-  ring.scale.setScalar(Math.max(spec.length, spec.width) * 0.78);
+  ring.position.y = 0.03;
   ring.name = 'ring';
   ring.visible = false;
   ring.renderOrder = 2;
-  group.add(chassis, deck, mark, lamp, cargo, outline, ring);
+
+  group.add(shell, skirt, lidar, lamp, mast, shoulder, outline, ring);
+  group.userData.phase = 'idle';
+  group.userData.lift = 0;
   return group;
+}
+
+function poseArm(group: any) {
+  const shoulder = group.getObjectByName('shoulder');
+  const elbow = group.getObjectByName('elbow');
+  const wrist = group.getObjectByName('wrist');
+  if (!shoulder || !elbow || !wrist) return;
+  const phase = String(group.userData.phase || '').toLowerCase();
+  const lift = Number(group.userData.lift || 0);
+  let pitch = 2.15;
+  let bend = -2.05;
+  let roll = 0.4;
+  if (phase === 'liftingup') {
+    pitch = 0.35 + (1 - lift) * 0.9;
+    bend = -0.45 - (1 - lift) * 0.8;
+    roll = 0.1;
+  } else if (phase === 'puttingdown') {
+    pitch = 0.2 + lift * 0.35;
+    bend = -0.3;
+    roll = 0;
+  } else if (phase === 'permitwait' || phase === 'checkingrfid' || phase === 'arrived') {
+    pitch = 1.15;
+    bend = -1.35;
+    roll = 0.2;
+  } else if (phase === 'moving') {
+    pitch = 2.05;
+    bend = -1.9;
+  }
+  const k = 0.14;
+  shoulder.rotation.z += (pitch - shoulder.rotation.z) * k;
+  elbow.rotation.z += (bend - elbow.rotation.z) * k;
+  wrist.rotation.z += (roll - wrist.rotation.z) * k;
 }
 
 function samplePath(path: Fms.MapPathDto, nodes: Map<string, Fms.MapNodeDto>): XZ[] {
@@ -515,8 +584,8 @@ function buildRibbon(pts: XZ[], width: number, y: number) {
       if (nl > 1e-4) {
         nx /= nl;
         nz /= nl;
-        const dot = Math.min(1, Math.max(0.25, n1x * nx + n1z * nz));
-        scale = Math.min(2.4, 1 / dot);
+        const dot = Math.min(1, Math.max(0.45, n1x * nx + n1z * nz));
+        scale = Math.min(1.25, 1 / dot);
       }
     }
     const ox = nx * half * scale;
@@ -542,7 +611,7 @@ function ribbonMesh(positions: number[], color: number, tone: string, order: num
   const mat = new THREE.MeshBasicMaterial({
     color,
     transparent: true,
-    opacity: tone === 'task' || tone === 'selected' ? 0.96 : 0.9,
+    opacity: tone === 'task' || tone === 'selected' ? 0.92 : tone === 'road-back' ? 0.55 : 0.72,
     depthWrite: false,
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -556,8 +625,7 @@ function ribbonMesh(positions: number[], color: number, tone: string, order: num
   return mesh;
 }
 
-function collectArrows(pts: XZ[], width: number, out: Array<{ x: number; z: number; angle: number; scale: number }>) {
-  const stride = 5;
+function collectArrows(pts: XZ[], width: number, out: Array<{ x: number; z: number; angle: number; scale: number }>, stride = 5) {
   const scale = Math.min(0.9, Math.max(0.34, width * 0.42));
   const before = out.length;
   let cursor = stride * 0.65;
@@ -588,7 +656,50 @@ function collectArrows(pts: XZ[], width: number, out: Array<{ x: number; z: numb
   }
 }
 
-function arrowMesh(arrows: Array<{ x: number; z: number; angle: number; scale: number }>, color: number, tone: string) {
+function pathTravel(path: Fms.MapPathDto) {
+  const back = String(path.direction || '').toLowerCase() === 'backward';
+  const both = Boolean(path.isBidirectional || path.bidirectional);
+  return { forward: both || !back, backward: both || back };
+}
+
+function placeScreenArrow(x: number, z: number, angle: number, color: number) {
+  if (!overlayRoot) return;
+  const mesh = new THREE.Mesh(
+    chevronGeometry(),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })
+  );
+  mesh.position.set(x, 0.28, z);
+  mesh.rotation.y = angle;
+  mesh.userData.screenPx = 36;
+  mesh.renderOrder = 8;
+  mesh.frustumCulled = false;
+  overlayRoot.add(mesh);
+}
+
+function syncScreenGizmos() {
+  if (!overlayRoot || !camera || !host.value) return;
+  const height = Math.max(1, host.value.clientHeight);
+  const fov = ((camera.fov || 48) * Math.PI) / 180;
+  const factor = (2 * Math.tan(fov / 2)) / height;
+  overlayRoot.traverse((obj: any) => {
+    const pixels = obj.userData?.screenPx as number | undefined;
+    if (!pixels) return;
+    const distance = Math.max(0.4, camera.position.distanceTo(obj.position));
+    obj.scale.setScalar((factor * distance * pixels) / 0.56);
+  });
+}
+
+function directionArrows(pts: XZ[], reverse: boolean) {
+  const arrows: Array<{ x: number; z: number; angle: number; scale: number }> = [];
+  collectArrows(pts, 1.6, arrows, 2.2);
+  arrows.forEach(arrow => {
+    arrow.scale = reverse ? 0.9 : 1.05;
+    if (reverse) arrow.angle += Math.PI;
+  });
+  return arrows;
+}
+
+function arrowMesh(arrows: Array<{ x: number; z: number; angle: number; scale: number }>, color: number, tone: string, y = 0.14) {
   if (!arrows.length) return null;
   const mesh = new THREE.InstancedMesh(
     chevronGeometry(),
@@ -596,7 +707,7 @@ function arrowMesh(arrows: Array<{ x: number; z: number; angle: number; scale: n
     arrows.length
   );
   arrows.forEach((arrow, index) => {
-    dummy.position.set(arrow.x, 0.055, arrow.z);
+    dummy.position.set(arrow.x, y, arrow.z);
     dummy.rotation.set(0, arrow.angle, 0);
     dummy.scale.set(arrow.scale, arrow.scale, arrow.scale);
     dummy.updateMatrix();
@@ -662,6 +773,7 @@ function placeGrid(bounds: Bounds) {
   if (floor) {
     floor.scale.set(size, size, 1);
     floor.position.set((bounds.minX + bounds.maxX) / 2, -0.02, (bounds.minY + bounds.maxY) / 2);
+    sceneRig?.resizeFloor(size);
   }
 }
 
@@ -680,9 +792,9 @@ function maybeFrame(bounds: Bounds) {
   const key = `${bounds.minX.toFixed(2)}|${bounds.maxX.toFixed(2)}|${bounds.minY.toFixed(2)}|${bounds.maxY.toFixed(2)}`;
   if (key === framedKey) return;
   framedKey = key;
-  camera.position.set(cx + span * 0.04, span * 0.58, cz + span * 0.78);
-  orbit.target.set(cx, 0, cz);
-  orbit.update();
+  flightToTarget.set(cx, 0, cz);
+  flightToPos.set(cx + span * 0.02, span * 0.42, cz + span * 0.62);
+  beginFlight();
 }
 
 function writeCloudColors() {
@@ -741,7 +853,8 @@ function buildStatic() {
   for (const path of graph.paths || []) {
     const pts = samplePath(path, nodes);
     if (pts.length < 2) continue;
-    const width = Math.min(2.4, Math.max(0.45, path.roadWidth || 1.2));
+    const nominal = path.roadWidth && path.roadWidth > 0 ? path.roadWidth : 0.9;
+    const width = Math.min(0.32, Math.max(0.1, nominal * 0.18));
     const backwardPath = path.direction === 'backward';
     const positions = buildRibbon(pts, width, backwardPath ? 0.036 : 0.03);
     const bucket = backwardPath ? backward : forward;
@@ -751,8 +864,8 @@ function buildStatic() {
   const colors = palette(themeStore.darkMode);
   const fwd = ribbonMesh(forward, colors.roadFwd, 'road-fwd', 1);
   const back = ribbonMesh(backward, colors.roadBack, 'road-back', 1);
-  const fwdArrows = arrowMesh(forwardArrows, colors.arrowFwd, 'arrow-fwd');
-  const backArrows = arrowMesh(backwardArrows, colors.arrowBack, 'arrow-back');
+  const fwdArrows = arrowMesh(forwardArrows, colors.arrowFwd, 'arrow-fwd', 0.055);
+  const backArrows = arrowMesh(backwardArrows, colors.arrowBack, 'arrow-back', 0.055);
   if (fwd) staticRoot.add(fwd);
   if (back) staticRoot.add(back);
   if (fwdArrows) staticRoot.add(fwdArrows);
@@ -878,8 +991,65 @@ function buildStatic() {
   }
 
   placeGrid(bounds);
+  placeEquipment(graph);
+  placeLidarWalls();
   maybeFrame(bounds);
   rebuildOverlays();
+}
+
+function placeLidarWalls() {
+  if (lidarWalls && staticRoot) {
+    staticRoot.remove(lidarWalls);
+    lidarWalls.geometry?.dispose?.();
+    lidarWalls.material?.dispose?.();
+    lidarWalls = null;
+  }
+  const cloud = props.pointCloud || [];
+  if (!staticRoot || cloud.length < 80 || !sceneRig) return;
+  lidarWalls = buildLidarWalls(cloud, sceneRig.current);
+  if (lidarWalls) staticRoot.add(lidarWalls);
+}
+
+function placeEquipment(graph: Fms.MapGraphDto) {
+  for (const item of equipment.values()) item.group.removeFromParent();
+  equipment.clear();
+  if (!staticRoot) return;
+  const chargers: Array<{ x: number; z: number }> = [];
+  for (const node of graph.nodes) {
+    const named = classifyByName(node.id, node.name);
+    const eq: EquipmentKind | null = named || (kindOf(node.type) === 'charge' ? 'charger' : null);
+    if (!eq) continue;
+    if (eq === 'charger') {
+      const crowded = chargers.some(item => Math.hypot(item.x - node.x, item.z - node.y) < 4);
+      if (crowded) continue;
+      chargers.push({ x: node.x, z: node.y });
+    }
+    const model = createEquipment(kit, eq);
+    const yaw = ((node.headingDeg || 0) * Math.PI) / 180;
+    model.group.position.set(node.x, 0, node.y);
+    model.group.rotation.y = -yaw;
+    staticRoot.add(model.group);
+    equipment.set(node.id, model);
+  }
+}
+
+function highlightEquipment() {
+  const busy = new Map<string, number>();
+  for (const vehicle of props.vehicles || []) {
+    const nodeId = vehicle.currentNodeId;
+    if (!nodeId || !equipment.has(nodeId)) continue;
+    const phase = String(vehicle.actionPhase || '').toLowerCase();
+    if (phase === 'liftingup' || phase === 'puttingdown') busy.set(nodeId, 1);
+    else if (phase === 'permitwait' || phase === 'checkingrfid') busy.set(nodeId, 0);
+    else if (vehicle.isEstop || vehicle.status === 'Error' || vehicle.status === 'Fault') busy.set(nodeId, 2);
+  }
+  for (const [id, item] of equipment) {
+    const lamp = busy.has(id) ? busy.get(id)! : null;
+    const sig = lamp === null ? 'off' : String(lamp);
+    if (item.group.userData.lampSig === sig) continue;
+    item.group.userData.lampSig = sig;
+    setLamp(kit, item.lamps, lamp);
+  }
 }
 
 function rebuildOverlays() {
@@ -892,9 +1062,20 @@ function rebuildOverlays() {
   if (props.selectedPathId) {
     const path = (graph.paths || []).find(item => item.id === props.selectedPathId);
     if (path) {
+      const pts = samplePath(path, nodes);
       const width = Math.min(1.1, Math.max(0.35, (path.roadWidth || 1.2) * 0.5));
-      const mesh = ribbonMesh(buildRibbon(samplePath(path, nodes), width, 0.09), colors.selected, 'selected', 4);
+      const mesh = ribbonMesh(buildRibbon(pts, width, 0.09), colors.selected, 'selected', 4);
       if (mesh) overlayRoot.add(mesh);
+      const travel = pathTravel(path);
+      if (travel.forward) directionArrows(pts, false).forEach(arrow => placeScreenArrow(arrow.x, arrow.z, arrow.angle, 0xea580c));
+      if (travel.backward) directionArrows(pts, true).forEach(arrow => placeScreenArrow(arrow.x, arrow.z, arrow.angle, 0x7c3aed));
+    }
+  }
+  if (props.selectedNodeId) {
+    const node = nodes.get(props.selectedNodeId);
+    if (node) {
+      const rad = ((node.headingDeg || 0) * Math.PI) / 180;
+      placeScreenArrow(node.x + Math.cos(rad) * 0.15, node.y + Math.sin(rad) * 0.15, Math.atan2(-Math.sin(rad), Math.cos(rad)), 0xb45309);
     }
   }
   const taskPositions: number[] = [];
@@ -1100,46 +1281,48 @@ function syncSelectRing() {
 }
 
 function syncVehicles() {
-  if (!scene) return;
-  ensureShared();
+  if (!scene || !camera) return;
   const live = new Set<string>();
   const dark = themeStore.darkMode;
-  for (const vehicle of props.vehicles || []) {
-    const pose = vehicle.pose;
-    if (!pose || !Number.isFinite(pose.x) || !Number.isFinite(pose.y)) continue;
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastTick) / 1000);
+  lastTick = now;
+  clockSec += dt;
+  const camPos = camera.position;
+  let fullBudget = 6;
+  const ranked = [...(props.vehicles || [])].filter(v => v.pose && Number.isFinite(v.pose.x));
+  ranked.sort((a, b) => {
+    const da = (a.pose.x - camPos.x) ** 2 + (a.pose.y - camPos.z) ** 2;
+    const db = (b.pose.x - camPos.x) ** 2 + (b.pose.y - camPos.z) ** 2;
+    return da - db;
+  });
+  for (const vehicle of ranked) {
     live.add(vehicle.id);
-    let group = vehicles.get(vehicle.id);
-    if (!group) {
-      group = createVehicle(vehicle.driveType);
-      group.userData.vehicleId = vehicle.id;
-      scene.add(group);
-      vehicles.set(vehicle.id, group);
+    let view = vehicles.get(vehicle.id);
+    if (!view) {
+      view = new VehicleView(kit, vehicle);
+      scene.add(view.root);
+      vehicles.set(vehicle.id, view);
     }
-    group.position.set(pose.x, 0, pose.y);
-    group.rotation.y = -Number(pose.theta || 0);
+    view.update(vehicle);
+    const dist = Math.hypot(vehicle.pose.x - camPos.x, vehicle.pose.y - camPos.z);
     const selected = vehicle.id === props.selectedVehicleId;
-    const sig = `${vehicle.status}|${vehicle.holdingPayload ? 1 : 0}|${selected ? 1 : 0}|${dark ? 1 : 0}`;
-    if (group.userData.sig !== sig) {
-      group.userData.sig = sig;
-      const lamp = group.getObjectByName('lamp');
-      const color = statusColor(vehicle.status, dark);
-      if (lamp?.material) {
-        lamp.material.color.setHex(color);
-        lamp.material.emissive.setHex(color);
-      }
-      const cargo = group.getObjectByName('cargo');
-      if (cargo) cargo.visible = Boolean(vehicle.holdingPayload);
-      const outline = group.getObjectByName('outline');
-      if (outline) outline.visible = selected;
-      const ring = group.getObjectByName('ring');
-      if (ring) ring.visible = selected;
-    }
+    const allowFull = selected || (dist < LOD.full && fullBudget > 0);
+    if (allowFull && dist < LOD.full) fullBudget -= 1;
+    view.frame({
+      vehicle,
+      dt,
+      clock: clockSec,
+      camDist: dist,
+      dark,
+      portHeight: 0.95,
+      selected,
+      allowFull
+    });
   }
-  for (const [id, group] of vehicles) {
+  for (const [id, view] of vehicles) {
     if (live.has(id)) continue;
-    const lamp = group.getObjectByName('lamp');
-    lamp?.material?.dispose?.();
-    scene.remove(group);
+    view.dispose();
     vehicles.delete(id);
   }
 }
@@ -1159,21 +1342,98 @@ function pick(event: PointerEvent) {
   if (rect.width < 2 || rect.height < 2) return;
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  const clickX = event.clientX - rect.left;
+  const clickY = event.clientY - rect.top;
   raycaster.setFromCamera(pointer, camera);
-  const vehicleHits = raycaster.intersectObjects([...vehicles.values()], true);
-  if (vehicleHits.length) {
-    const id = vehicleIdFrom(vehicleHits[0].object);
-    if (id) {
-      emit('select-vehicle', id);
-      return;
-    }
+  const ground = groundPoint(raycaster.ray);
+  const nodeHit = ground ? nearestNode(ground.x, ground.z, clickX, clickY, 22) : null;
+  const pathHit = ground ? nearestPath(ground.x, ground.z, clickX, clickY, 16) : null;
+  const vehicleHit = nearestVehicle(clickX, clickY, 20);
+  if (nodeHit && (!vehicleHit || nodeHit.px <= vehicleHit.px + 6)) {
+    emit('select-node', nodeHit.id);
+    emit('select-path', null);
+    return;
   }
-  const nodeHits = raycaster.intersectObjects(nodeMeshes, false);
-  const hit = nodeHits[0];
-  const ids = hit?.object?.userData?.nodeIds as string[] | undefined;
-  if (hit && typeof hit.instanceId === 'number' && ids?.[hit.instanceId]) {
-    emit('select-node', ids[hit.instanceId]);
+  if (pathHit && (!vehicleHit || pathHit.px <= vehicleHit.px)) {
+    emit('select-path', pathHit.id);
+    emit('select-node', null);
+    return;
   }
+  if (vehicleHit) {
+    emit('select-vehicle', vehicleHit.id);
+    return;
+  }
+  emit('select-node', null);
+  emit('select-path', null);
+}
+
+function groundPoint(ray: { origin: { x: number; y: number; z: number }; direction: { x: number; y: number; z: number } }) {
+  if (Math.abs(ray.direction.y) < 1e-5) return null;
+  const t = -ray.origin.y / ray.direction.y;
+  if (t < 0) return null;
+  return { x: ray.origin.x + ray.direction.x * t, z: ray.origin.z + ray.direction.z * t };
+}
+
+function screenPx(x: number, y: number, z: number, clickX: number, clickY: number) {
+  if (!camera || !host.value) return Infinity;
+  ndc.set(x, y, z).project(camera);
+  if (ndc.z < -1 || ndc.z > 1) return Infinity;
+  const width = host.value.clientWidth;
+  const height = host.value.clientHeight;
+  const sx = (ndc.x * 0.5 + 0.5) * width;
+  const sy = (-ndc.y * 0.5 + 0.5) * height;
+  return Math.hypot(sx - clickX, sy - clickY);
+}
+
+function nearestNode(x: number, z: number, clickX: number, clickY: number, maxPx: number) {
+  let best: { id: string; px: number } | null = null;
+  for (const rec of nodeRecs) {
+    if (Math.hypot(rec.x - x, rec.z - z) > 30) continue;
+    const px = screenPx(rec.x, 0.05, rec.z, clickX, clickY);
+    if (px <= maxPx && (!best || px < best.px)) best = { id: rec.id, px };
+  }
+  return best;
+}
+
+function nearestPath(x: number, z: number, clickX: number, clickY: number, maxPx: number) {
+  const graph = props.graph;
+  if (!graph?.paths?.length) return null;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  let best: { id: string; px: number } | null = null;
+  for (const path of graph.paths) {
+    const pts = samplePath(path, nodes);
+    const close = closestOnPolyline(x, z, pts);
+    if (!close || close.distance > 12) continue;
+    const px = screenPx(close.x, 0.05, close.z, clickX, clickY);
+    if (px <= maxPx && (!best || px < best.px)) best = { id: path.id, px };
+  }
+  return best;
+}
+
+function nearestVehicle(clickX: number, clickY: number, maxPx: number) {
+  let best: { id: string; px: number } | null = null;
+  for (const view of vehicles.values()) {
+    const px = screenPx(view.root.position.x, 0.5, view.root.position.z, clickX, clickY);
+    if (px <= maxPx && (!best || px < best.px)) best = { id: view.id, px };
+  }
+  return best;
+}
+
+function closestOnPolyline(x: number, z: number, pts: XZ[]) {
+  let best: { x: number; z: number; distance: number } | null = null;
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len2 = dx * dx + dz * dz;
+    const t = len2 < 1e-8 ? 0 : Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / len2));
+    const px = a.x + dx * t;
+    const pz = a.z + dz * t;
+    const distance = Math.hypot(x - px, z - pz);
+    if (!best || distance < best.distance) best = { x: px, z: pz, distance };
+  }
+  return best;
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -1182,11 +1442,22 @@ function onPointerDown(event: PointerEvent) {
   pressY = event.clientY;
 }
 
-function onPointerUp(event: PointerEvent) {
-  if (event.button !== 0 || pressButton !== 0) return;
+function onPointerMove(event: PointerEvent) {
+  if (pressButton < 0) return;
   const dx = event.clientX - pressX;
   const dy = event.clientY - pressY;
-  if (dx * dx + dy * dy > 25) return;
+  if (dx * dx + dy * dy < 9) return;
+  cancelFlight();
+  // 左键转视角时继续跟随；右键或中键平移说明用户要自己看别的地方
+  if ((pressButton === 1 || pressButton === 2) && followId) releaseFollow();
+}
+
+function onPointerUp(event: PointerEvent) {
+  const wasLeft = event.button === 0 && pressButton === 0;
+  const dx = event.clientX - pressX;
+  const dy = event.clientY - pressY;
+  pressButton = -1;
+  if (!wasLeft || dx * dx + dy * dy > 25) return;
   pick(event);
 }
 
@@ -1202,13 +1473,13 @@ function configureOrbit() {
   orbit.enablePan = true;
   orbit.enableRotate = true;
   orbit.enableZoom = true;
-  orbit.screenSpacePanning = true;
   orbit.zoomToCursor = true;
-  orbit.rotateSpeed = 0.7;
-  orbit.zoomSpeed = 0.9;
-  orbit.panSpeed = 0.85;
-  orbit.minPolarAngle = 0.16;
-  orbit.maxPolarAngle = Math.PI / 2.04;
+  orbit.rotateSpeed = 0.55;
+  orbit.zoomSpeed = 0.72;
+  orbit.panSpeed = 0.7;
+  orbit.screenSpacePanning = false;
+  orbit.minPolarAngle = 0.08;
+  orbit.maxPolarAngle = Math.PI / 2.08;
   orbit.minDistance = 1.4;
   orbit.maxDistance = 800;
   orbit.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
@@ -1228,11 +1499,128 @@ function resize() {
   renderer.domElement.style.display = 'block';
 }
 
+function shortestYaw(from: number, to: number) {
+  let d = to - from;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function cameraDt() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastCameraMs) / 1000);
+  lastCameraMs = now;
+  return dt;
+}
+
+function smooth(t: number) {
+  return t * t * (3 - 2 * t);
+}
+
+function beginFlight() {
+  if (!camera || !orbit) return;
+  flightFromPos.copy(camera.position);
+  flightFromTarget.copy(orbit.target);
+  const travel = flightFromPos.distanceTo(flightToPos);
+  flightDur = Math.min(1.05, Math.max(0.42, travel / 70));
+  flightT = travel < 0.2 ? 1 : 0;
+}
+
+function cancelFlight() {
+  flightT = 1;
+}
+
+function releaseFollow() {
+  if (!followId && !pendingFocusId) return;
+  followId = null;
+  pendingFocusId = null;
+  emit('release-follow');
+}
+
+function stepFlight(dt: number) {
+  if (flightT >= 1 || !camera || !orbit) return;
+  flightT = Math.min(1, flightT + dt / flightDur);
+  const s = smooth(flightT);
+  orbit.target.lerpVectors(flightFromTarget, flightToTarget, s);
+  camera.position.lerpVectors(flightFromPos, flightToPos, s);
+}
+
+function viewDirection() {
+  if (!camera || !orbit) return viewDir.set(1, 0.7, 1.2).normalize();
+  viewDir.copy(camera.position).sub(orbit.target);
+  if (viewDir.lengthSq() < 0.25) viewDir.set(1, 0.7, 1.2);
+  const len = viewDir.length();
+  if (viewDir.y < len * 0.2) viewDir.y = len * 0.34;
+  return viewDir.normalize();
+}
+
+function startFocusFlight(view: VehicleView, follow: boolean) {
+  if (!camera || !orbit) return;
+  view.focusPoint(focusPoint);
+  const current = camera.position.distanceTo(orbit.target);
+  const distance = THREE.MathUtils.clamp(current, follow ? 8 : 5.5, follow ? 16 : 11);
+  viewDirection();
+  flightToTarget.copy(focusPoint);
+  flightToPos.copy(focusPoint).addScaledVector(viewDir, distance);
+  beginFlight();
+}
+
+/** 注视点跟着车走，镜头保持用户当前的距离和角度。 */
+function stepFollow(dt: number) {
+  if (flightT < 1 || !followId || !orbit || !camera) return;
+  const view = vehicles.get(followId);
+  if (!view) return;
+  view.focusPoint(focusPoint);
+  const k = 1 - Math.exp(-dt / 0.2);
+  const dx = (focusPoint.x - orbit.target.x) * k;
+  const dy = (focusPoint.y - orbit.target.y) * k;
+  const dz = (focusPoint.z - orbit.target.z) * k;
+  orbit.target.x += dx;
+  orbit.target.y += dy;
+  orbit.target.z += dz;
+  camera.position.x += dx;
+  camera.position.y += dy;
+  camera.position.z += dz;
+}
+
+function easeVehicles() {
+  if (sceneRig && orbit && camera) {
+    sceneRig.followTarget(orbit.target, camera.position.distanceTo(orbit.target));
+  }
+}
+
+function applyPixelRatio() {
+  if (!renderer || !camera) return;
+  const dist = camera.position.distanceTo(orbit?.target || new THREE.Vector3());
+  const cap = dist < 18 ? 2.5 : 2;
+  const next = Math.min(window.devicePixelRatio || 1, cap);
+  if (Math.abs((renderer.getPixelRatio?.() ?? 1) - next) > 0.05) {
+    renderer.setPixelRatio(next);
+    resize();
+  }
+}
+
 function tick() {
   frame = requestAnimationFrame(tick);
   if (!renderer || !scene || !camera) return;
+  const dt = cameraDt();
+  if (pendingFocusId) {
+    const pending = vehicles.get(pendingFocusId);
+    if (pending) {
+      const id = pendingFocusId;
+      pendingFocusId = null;
+      startFocusFlight(pending, followId === id);
+    }
+  }
+  stepFlight(dt);
+  if (orbit) orbit.zoomToCursor = !followId;
   orbit?.update();
   syncVehicles();
+  stepFollow(dt);
+  syncScreenGizmos();
+  easeVehicles();
+  highlightEquipment();
+  applyPixelRatio();
   syncZoneOccupancy();
   syncSelectRing();
   updateLabels();
@@ -1249,27 +1637,18 @@ onMounted(() => {
   camera.position.set(18, 22, 24);
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NoToneMapping;
   el.appendChild(renderer.domElement);
   renderer.domElement.style.pointerEvents = 'none';
   renderer.domElement.style.display = 'block';
   orbit = new OrbitControls(camera, el);
   configureOrbit();
-  ambient = new THREE.AmbientLight(0xffffff, 0.7);
-  hemi = new THREE.HemisphereLight(0xffffff, 0xcccccc, 0.35);
-  sun = new THREE.DirectionalLight(0xffffff, 0.7);
-  sun.position.set(28, 64, 22);
-  fill = new THREE.DirectionalLight(0xdbe7f2, 0.2);
-  fill.position.set(-26, 34, -16);
-  scene.add(ambient, hemi, sun, fill);
-  floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 })
-  );
-  floor.rotation.x = -Math.PI / 2;
+  sceneRig = new SceneRig(scene, renderer, kit, themeStore.darkMode);
+  ambient = sceneRig.ambient;
+  hemi = sceneRig.hemi;
+  sun = sceneRig.sun;
+  fill = sceneRig.fill;
+  floor = sceneRig.createFloor(48);
   floor.position.y = -0.02;
-  floor.userData.tone = 'floor';
   scene.add(floor);
   staticRoot = new THREE.Group();
   overlayRoot = new THREE.Group();
@@ -1283,6 +1662,7 @@ onMounted(() => {
   scene.add(nodeRing);
   el.addEventListener('wheel', onWheel, { passive: false });
   el.addEventListener('pointerdown', onPointerDown);
+  el.addEventListener('pointermove', onPointerMove);
   el.addEventListener('pointerup', onPointerUp);
   applyTheme();
   buildStatic();
@@ -1298,7 +1678,7 @@ watch(
 );
 
 watch(
-  () => [props.selectedPathId, props.orders],
+  () => [props.selectedPathId, props.selectedNodeId, props.orders],
   () => rebuildOverlays(),
   { deep: true }
 );
@@ -1308,20 +1688,52 @@ watch(
   () => applyTheme()
 );
 
+function focusVehicle(id: string | null, follow = false) {
+  followId = follow ? id : null;
+  pendingFocusId = null;
+  if (!id) return;
+  const view = vehicles.get(id);
+  if (!view) {
+    pendingFocusId = id;
+    return;
+  }
+  startFocusFlight(view, follow);
+}
+
+function frameOverview() {
+  followId = null;
+  pendingFocusId = null;
+  framedKey = '';
+  if (!props.graph?.nodes?.length) return;
+  const nodes = props.graph.nodes;
+  const bounds = nodes.reduce(
+    (acc, node) => ({
+      minX: Math.min(acc.minX, node.x),
+      maxX: Math.max(acc.maxX, node.x),
+      minY: Math.min(acc.minY, node.y),
+      maxY: Math.max(acc.maxY, node.y)
+    }),
+    { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity }
+  );
+  maybeFrame(bounds);
+}
+
+defineExpose({ focusVehicle, frameOverview });
+
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   resizeObserver?.disconnect();
   const el = host.value;
   el?.removeEventListener('wheel', onWheel);
   el?.removeEventListener('pointerdown', onPointerDown);
+  el?.removeEventListener('pointermove', onPointerMove);
   el?.removeEventListener('pointerup', onPointerUp);
   if (staticRoot) clearGroup(staticRoot);
   if (overlayRoot) clearGroup(overlayRoot);
-  for (const group of vehicles.values()) {
-    group.getObjectByName('lamp')?.material?.dispose?.();
-    scene?.remove(group);
-  }
+  for (const view of vehicles.values()) view.dispose();
   vehicles.clear();
+  sceneRig?.dispose();
+  kit.dispose();
   for (const slot of labelSlots) slot.sprite.material?.dispose?.();
   for (const item of labelTextures.values()) item.tex.dispose();
   labelTextures.clear();

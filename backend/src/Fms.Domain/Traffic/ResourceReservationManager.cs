@@ -72,6 +72,11 @@ public class ResourceReservationManager
     {
         lock (_syncRoot)
         {
+            if (vehicle.IgnoreResourceReservation)
+            {
+                return LeaseClaimResult.Granted;
+            }
+
             double myPriority = CalculatePriority(vehicle, order, remainingDist);
 
             // 1. 检查几何边 (PathEdge) 冲突
@@ -275,6 +280,10 @@ public class ResourceReservationManager
         lock (_syncRoot)
         {
             ReleaseAll(vehicle.Id);
+            if (vehicle.IgnoreResourceReservation)
+            {
+                return;
+            }
 
             double priority = CalculatePriority(vehicle, order, itinerary.TotalDistanceMeters);
 
