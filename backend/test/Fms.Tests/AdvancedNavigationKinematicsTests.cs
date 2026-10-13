@@ -266,4 +266,87 @@ public class AdvancedNavigationKinematicsTests
         Assert.True(arrivedReport.IsWithinArrivalTolerance, "到达终点公差范围内且终态航向对齐，应判定到达");
         Assert.Equal(0.0, arrivedReport.HeadingErrorRad, 2);
     }
+
+    [Fact]
+    public void DestinationArrival_LocksHeading_NeverSpinsOrOscillatesAtStop()
+    {
+        // 模拟车辆接近终点 (9.92, 0)，距离终点 (10, 0) 仅 0.08m，初始朝向 0 弧度
+        var vehicle = new VehicleAggregate
+        {
+            Id = "AMR-ARRIVAL-STABILITY",
+            IsOnline = true,
+            Status = VehicleStatus.Running,
+            Pose = new Pose2D(9.92, 0.0, 0.0),
+            CurrentSpeed = 0.25,
+            TrajectoryPoints = new List<Point2D> { new(8.0, 0.0), new(9.0, 0.0), new(10.0, 0.0) },
+            CurrentTrajectoryIndex = 2
+        };
+
+        double dt = 0.05;
+        var now = DateTime.UtcNow;
+        double maxAngularSpeedObserved = 0.0;
+        double maxHeadingDevFromZero = 0.0;
+
+        for (int i = 0; i < 60; i++)
+        {
+            _dynamics.StepSimulation(vehicle, dt, now.AddSeconds(i * dt));
+
+            double headingDev = Math.Abs(Pose2D.NormalizeAngle(vehicle.Pose.ThetaRad - 0.0));
+            maxHeadingDevFromZero = Math.Max(maxHeadingDevFromZero, headingDev);
+            maxAngularSpeedObserved = Math.Max(maxAngularSpeedObserved, Math.Abs(vehicle.CurrentAngularVelocity));
+
+            if (vehicle.Status == VehicleStatus.Idle) break;
+        }
+
+        // 终点到站严禁原地打转或航向跳变
+        Assert.Equal(VehicleStatus.Idle, vehicle.Status);
+        Assert.True(maxHeadingDevFromZero < 0.05, $"到站全过程航向偏移应极小 (< 0.05 rad)，实测最大偏移: {maxHeadingDevFromZero:F4} rad");
+        Assert.True(maxAngularSpeedObserved < 0.20, $"到站阶段严禁产生剧烈角速度自旋，实测最大角速度: {maxAngularSpeedObserved:F4} rad/s");
+        Assert.True(vehicle.Pose.X >= 9.97, $"车辆应准确停靠在终点 10.0m 附近，实测 X={vehicle.Pose.X:F3}m");
+    }
+
+    [Fact]
+    public void AngularVelocity_Deadband_EliminatesChatterNearZero()
+    {
+        // 当偏差处于死区阈值内 (0.002 rad 约 0.11 度 < 0.003 rad)
+        var vehicle = new VehicleAggregate
+        {
+            Id = "AMR-DEADBAND",
+            IsOnline = true,
+            Status = VehicleStatus.Running,
+            Pose = new Pose2D(0, 0, 0.0),
+            TrajectoryPoints = new List<Point2D> { new(0, 0), new(10, 0) },
+            CurrentTrajectoryIndex = 1
+        };
+
+        // 路径切线为 0 弧度，车头微偏 0.002 弧度
+        vehicle.Pose = new Pose2D(1.0, 0.0, 0.002);
+        _dynamics.StepSimulation(vehicle, 0.05, DateTime.UtcNow);
+
+        // 死区应直接输出 0 角速度，避免极限环高频颤振
+        Assert.Equal(0.0, vehicle.CurrentAngularVelocity);
+    }
+
+    [Fact]
+    public void LookaheadNearWaypoint_LocksSegmentTangent_Prevents180DegreeFlip()
+    {
+        // 模拟车辆在终点微过冲 0.5mm (X = 10.0005m，终点是 10.0m)
+        var vehicle = new VehicleAggregate
+        {
+            Id = "AMR-OVERSHOOT-FLIP",
+            IsOnline = true,
+            Status = VehicleStatus.Running,
+            Pose = new Pose2D(10.0005, 0.0, 0.0),
+            CurrentSpeed = 0.05,
+            TrajectoryPoints = new List<Point2D> { new(0, 0), new(10, 0) },
+            CurrentTrajectoryIndex = 1
+        };
+
+        _dynamics.StepSimulation(vehicle, 0.05, DateTime.UtcNow);
+
+        // 终点过冲时严格锁定切线方向，严禁反向掉头 180 度
+        double headingErr = Math.Abs(Pose2D.NormalizeAngle(vehicle.Pose.ThetaRad - 0.0));
+        Assert.True(headingErr < 0.1, $"前瞻锁定应防止 180 度翻转，实测朝向误差: {headingErr:F4} rad");
+    }
 }
+

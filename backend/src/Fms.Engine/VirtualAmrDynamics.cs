@@ -93,23 +93,49 @@ public class VirtualAmrDynamics
         }
         vehicle.IsMovingBackward = isBackward;
 
+        // ── 0. 计算剩余路径几何距离 (终点距离与当前段距离) ──
+        double distToTarget = currentPos.DistanceTo(targetPoint);
+        double distToEnd = distToTarget;
+        for (int i = vehicle.CurrentTrajectoryIndex + 1; i < ptsCount; i++)
+        {
+            distToEnd += vehicle.TrajectoryPoints[i - 1].DistanceTo(vehicle.TrajectoryPoints[i]);
+        }
+
+        // 到达终点极小容差判定 (<= 3cm 且已处于最后一个航路段)：直接平稳停驻，杜绝原地抖动或自旋
+        if (distToEnd <= 0.03 && vehicle.CurrentTrajectoryIndex >= ptsCount - 1)
+        {
+            vehicle.Pose = new Pose2D(targetPoint.X, targetPoint.Y, vehicle.Pose.ThetaRad);
+            vehicle.CurrentSpeed = 0.0;
+            vehicle.CurrentAngularVelocity = 0.0;
+            vehicle.CurrentTrajectoryIndex = ptsCount;
+            vehicle.Status = Domain.Shared.Enums.VehicleStatus.Idle;
+            vehicle.IsMovingBackward = false;
+            return;
+        }
+
         // ── 1. 动态前瞻切线与斯坦利 (Stanley) 横向误差闭环解算 ──
         double lookaheadDist = Math.Clamp(0.30 + 0.40 * vehicle.CurrentSpeed, 0.30, 1.20);
         var lookaheadPoint = FindLookaheadPoint(vehicle.TrajectoryPoints, vehicle.CurrentTrajectoryIndex, currentPos, lookaheadDist);
 
+        double segDx = targetPoint.X - prevWaypoint.X;
+        double segDy = targetPoint.Y - prevWaypoint.Y;
+        double segTangent = Math.Atan2(segDy, segDx);
+
         double pathDx = lookaheadPoint.X - currentPos.X;
         double pathDy = lookaheadPoint.Y - currentPos.Y;
+        double lookaheadDistSq = pathDx * pathDx + pathDy * pathDy;
+
         double pathTangentTheta;
-        if (pathDx * pathDx + pathDy * pathDy > 1e-8)
+        // 关键防打转算法 (Heading Lock)：
+        // 当靠近目标点 (前瞻向量长度 < 0.15m) 或前瞻矢量与当前段前进方向反向投影时，
+        // 严格锁定当前段标称切线，彻底防止 atan2(dy, dx) 因终点微过冲产生 180 度航向反向跳跃导致原地莫名打转！
+        if (lookaheadDistSq >= 0.0225 && (pathDx * segDx + pathDy * segDy) >= 0)
         {
             pathTangentTheta = Math.Atan2(pathDy, pathDx);
         }
         else
         {
-            // 采用当前正在跟踪的线段切线
-            double segDx = targetPoint.X - prevWaypoint.X;
-            double segDy = targetPoint.Y - prevWaypoint.Y;
-            pathTangentTheta = Math.Atan2(segDy, segDx);
+            pathTangentTheta = segTangent;
         }
 
         // 斯坦利横向误差补偿 (Signed Cross-track Error Correction)
@@ -118,6 +144,12 @@ public class VirtualAmrDynamics
         double kStanley = 1.2;
         double vSoft = 0.35;
         double stanleyCorrection = Math.Atan2(kStanley * crossTrackErr, vehicle.CurrentSpeed + vSoft);
+
+        // 进站与末端平滑衰减 (Goal Approach Attenuation)：在终点前 0.35m 内线性衰减横向修正量，防止停车微抖动
+        if (distToEnd < 0.35)
+        {
+            stanleyCorrection *= Math.Clamp(distToEnd / 0.35, 0.0, 1.0);
+        }
 
         // 严格遵循 Stanley 控制律负反馈原则:
         // 当 crossTrackErr > 0 (车在路径左侧) 时，stanleyCorrection > 0，目标航向应向右偏转 (减去偏差角) 以引导车辆驶回中线！
@@ -145,11 +177,32 @@ public class VirtualAmrDynamics
             headingAlignmentFactor = u * u * (3.0 - 2.0 * u);
         }
 
-        // ── 3. 连续平滑角速度解算 (受最大角加速度与最大角速度物理约束) ──
+        // ── 3. 连续平滑角速度解算 (控制理论边界层 + 物理加速度与角速度约束) ──
         double maxAngularSpeed = vehicle.Kinematics.MaxAngularSpeed;
         double maxAngularAcc = 3.5; // rad/s^2 物理角加速度约束
-        // 临界阻尼平滑制动角速度曲线
-        double targetOmega = Math.Sign(deltaTheta) * Math.Min(maxAngularSpeed, Math.Sqrt(2.0 * maxAngularAcc * absDelta));
+
+        // 采用线性边界层控制 (Boundary Layer Control)，根除 sqrt(2*a*delta) 在零点处增益无穷大致使高频抖动 (Chatter) 的顽疾
+        double targetOmega;
+        if (absDelta < 0.003) // 约 0.17° 死区：精确锁定航向，角速度归零
+        {
+            targetOmega = 0.0;
+        }
+        else if (absDelta < 0.08) // 线性过渡层 (~4.6°)：平滑比例阻尼制动
+        {
+            double Kp = Math.Sqrt(2.0 * maxAngularAcc / 0.08);
+            targetOmega = Math.Sign(deltaTheta) * Math.Min(maxAngularSpeed, Kp * absDelta);
+        }
+        else
+        {
+            targetOmega = Math.Sign(deltaTheta) * Math.Min(maxAngularSpeed, Math.Sqrt(2.0 * maxAngularAcc * absDelta));
+        }
+
+        // 180° 反向掉头防死锁振荡：当航向恰好正对车尾时，维持当前角速度旋转方向，防止顺逆时针随机跳跃
+        if (Math.Abs(absDelta - Math.PI) < 0.06 && Math.Abs(vehicle.CurrentAngularVelocity) > 0.05)
+        {
+            targetOmega = Math.Sign(vehicle.CurrentAngularVelocity) * Math.Abs(targetOmega);
+        }
+
         double maxOmegaDelta = maxAngularAcc * dtSec;
         double nextOmega = Math.Clamp(targetOmega, vehicle.CurrentAngularVelocity - maxOmegaDelta, vehicle.CurrentAngularVelocity + maxOmegaDelta);
         nextOmega = Math.Clamp(nextOmega, -maxAngularSpeed, maxAngularSpeed);
@@ -167,8 +220,6 @@ public class VirtualAmrDynamics
         double aDec = Math.Max(0.5, vehicle.Kinematics.Deceleration);
         double maxAllowedSpeed = vehicle.Kinematics.MaxSpeed;
 
-        // 计算从当前车位到当前目标路标点 B 的物理距离
-        double distToTarget = currentPos.DistanceTo(targetPoint);
         double distAcc = distToTarget;
 
         // 检查当前路标点 B 是否为需要停车自旋的锐角拐角 (折角 >= 30 度)
@@ -220,11 +271,6 @@ public class VirtualAmrDynamics
         }
 
         // 终点制动限速: v <= sqrt(2 * a_dec * distToEnd)
-        double distToEnd = distToTarget;
-        for (int i = vehicle.CurrentTrajectoryIndex + 1; i < ptsCount; i++)
-        {
-            distToEnd += vehicle.TrajectoryPoints[i - 1].DistanceTo(vehicle.TrajectoryPoints[i]);
-        }
         double maxBrakingSpeed = distToEnd > 0.01
             ? Math.Sqrt(2.0 * aDec * distToEnd)
             : 0.0;
@@ -278,8 +324,8 @@ public class VirtualAmrDynamics
                 ? vehicle.TrajectoryPoints[vehicle.CurrentTrajectoryIndex - 1]
                 : vehicle.TrajectoryPoints[0];
 
-            double segDx = targetPoint.X - prevWaypoint.X;
-            double segDy = targetPoint.Y - prevWaypoint.Y;
+            segDx = targetPoint.X - prevWaypoint.X;
+            segDy = targetPoint.Y - prevWaypoint.Y;
             double segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
 
             if (segLen < 1e-5)

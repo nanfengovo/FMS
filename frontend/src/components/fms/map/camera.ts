@@ -14,12 +14,9 @@ export function easeInOutCubic(t: number) {
   return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 }
 
-/** 返回 from 转到 to 的最短有符号角度差 */
+/** 返回 from 转到 to 的最短有符号角度差 (连续无分支跳跃) */
 export function shortestAngle(from: number, to: number) {
-  let diff = (to - from) % TWO_PI;
-  if (diff > Math.PI) diff -= TWO_PI;
-  if (diff < -Math.PI) diff += TWO_PI;
-  return diff;
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
 }
 
 export function normalizeAngle(angle: number) {

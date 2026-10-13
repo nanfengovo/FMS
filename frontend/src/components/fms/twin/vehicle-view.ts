@@ -244,19 +244,21 @@ export class VehicleView {
       }
       this.packetTime = now;
 
-      // 当前渲染位置作为 Hermite 曲线起点
+      // 当前渲染位置作为 Hermite 曲线起点，正规化到 [-PI, PI]
+      const curNormYaw = Math.atan2(Math.sin(this.root.rotation.y), Math.cos(this.root.rotation.y));
       this.p0 = {
         x: this.root.position.x,
         z: this.root.position.z,
-        yaw: this.root.rotation.y
+        yaw: curNormYaw
       };
       this.v0 = { ...this.v1 };
 
-      // 新遥测作为终点
+      // 最短角展开，保证 p1.yaw 与 p0.yaw 处在严格同一无跳跃连续分支
+      const dyawShortest = Math.atan2(Math.sin(targetYaw - curNormYaw), Math.cos(targetYaw - curNormYaw));
       this.p1 = {
         x: targetX,
         z: targetZ,
-        yaw: targetYaw
+        yaw: curNormYaw + dyawShortest
       };
 
       const spd = Number(vehicle.currentSpeed ?? vehicle.speed ?? 0);
@@ -331,11 +333,9 @@ export class VehicleView {
       currZ += this.v1.z * over * decay;
     }
 
-    // 偏航角：使用最短弧平滑插值 (Shortest Arc Hermite Slerp)
-    let dyaw = (this.p1.yaw - this.p0.yaw) % (Math.PI * 2);
-    if (dyaw > Math.PI) dyaw -= Math.PI * 2;
-    if (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    const currYaw = this.p0.yaw + (3 * s2 - 2 * s3) * dyaw;
+    // 偏航角：使用展开后的最短弧平滑插值 (Shortest Arc Hermite Slerp，无多圈缠绕与 2π 跳变)
+    const smoothS = 3 * s2 - 2 * s3;
+    const currYaw = this.p0.yaw + smoothS * (this.p1.yaw - this.p0.yaw);
 
     root.position.x = currX;
     root.position.z = currZ;
@@ -428,17 +428,16 @@ export class VehicleView {
 
     // 脚轮万向转向节随行进方向偏转与自转：前后万向轮力臂相反，舵角镜像偏转
     if (rig.castorKnuckles && rig.castorWheels) {
+      const isMoving = Math.abs(vLinear) > 0.02 || Math.abs(angVel) > 0.02;
       rig.castorKnuckles.forEach(knuckle => {
-        const armX = Number(knuckle.userData.armX ?? 0.5);
-        const vLat = angVel * armX;
-        const castorHeading = (Math.abs(vLinear) > 0.02 || Math.abs(vLat) > 0.02)
-          ? Math.atan2(vLat, Math.max(Math.abs(vLinear), 0.12) * Math.sign(vLinear || 1))
-          : 0.0;
-
-        let diff = (castorHeading - knuckle.rotation.y) % (Math.PI * 2);
-        if (diff > Math.PI) diff -= Math.PI * 2;
-        if (diff < -Math.PI) diff += Math.PI * 2;
-        knuckle.rotation.y += diff * (1 - Math.exp(-dt / 0.07));
+        if (isMoving) {
+          const armX = Number(knuckle.userData.armX ?? 0.5);
+          const vLat = angVel * armX;
+          const castorHeading = Math.atan2(vLat, Math.max(Math.abs(vLinear), 0.12) * Math.sign(vLinear || 1));
+          const diff = Math.atan2(Math.sin(castorHeading - knuckle.rotation.y), Math.cos(castorHeading - knuckle.rotation.y));
+          knuckle.rotation.y += diff * (1 - Math.exp(-dt / 0.07));
+        }
+        // 停车时保持当前偏转航向，避免机械节突变归零
       });
 
       const castorSpeed = Math.hypot(vLinear, angVel * 0.45);
