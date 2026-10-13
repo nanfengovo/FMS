@@ -7,7 +7,7 @@ namespace Fms.Application.Gateway;
 
 public class SimulatedModbusServer : IDisposable
 {
-    private readonly int _port;
+    private int _port;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _listenerTask;
@@ -33,12 +33,26 @@ public class SimulatedModbusServer : IDisposable
             _cts = new CancellationTokenSource();
             _listener = new TcpListener(IPAddress.Any, _port);
             _listener.Start();
+            _port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             IsRunning = true;
             _listenerTask = Task.Run(() => AcceptClientsAsync(_cts.Token));
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[SimulatedModbusServer] Start error on port {_port}: {ex.Message}");
+            if (_port != 0)
+            {
+                try
+                {
+                    _cts ??= new CancellationTokenSource();
+                    _listener = new TcpListener(IPAddress.Any, 0);
+                    _listener.Start();
+                    _port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+                    IsRunning = true;
+                    _listenerTask = Task.Run(() => AcceptClientsAsync(_cts.Token));
+                }
+                catch { }
+            }
         }
     }
 

@@ -1224,9 +1224,10 @@ function syncVehicles(vehicles: Fms.VehicleDto[]) {
         const dtPacket = Math.min(0.35, Math.max(0.04, now - state.packetTime));
         state.packetInterval = state.packetInterval * 0.6 + dtPacket * 0.4;
       }
-      state.packetTime = now;
-      state.p0 = { ...state.cur };
-      state.p1 = { ...tgt };
+      const curNormTheta = Math.atan2(Math.sin(state.cur.theta), Math.cos(state.cur.theta));
+      const dyawShortest = Math.atan2(Math.sin(tgt.theta - curNormTheta), Math.cos(tgt.theta - curNormTheta));
+      state.p0 = { ...state.cur, theta: curNormTheta };
+      state.p1 = { ...tgt, theta: curNormTheta + dyawShortest };
       state.v0 = { ...state.v1 };
 
       const isBw = Boolean(v.isMovingBackward);
@@ -1282,8 +1283,8 @@ function updateVehicleMotion(deltaFrames: number) {
       state.trail.length = 0;
     }
 
-    const angleDiff = shortestAngle(state.p0.theta, state.p1.theta);
-    const curTheta = state.p0.theta + (3 * s2 - 2 * s3) * angleDiff;
+    const smoothS = 3 * s2 - 2 * s3;
+    const curTheta = state.p0.theta + smoothS * (state.p1.theta - state.p0.theta);
 
     state.cur.x = curX;
     state.cur.y = curY;

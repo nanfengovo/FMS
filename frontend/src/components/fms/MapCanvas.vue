@@ -1121,9 +1121,10 @@ function syncVehicles(vehicles: Fms.VehicleDto[]) {
         const dtPacket = Math.min(0.35, Math.max(0.04, now - state.packetTime));
         state.packetInterval = state.packetInterval * 0.6 + dtPacket * 0.4;
       }
-      state.packetTime = now;
-      state.p0 = { ...state.currentPose };
-      state.p1 = { ...targetPose };
+      const curNormTheta = Math.atan2(Math.sin(state.currentPose.theta), Math.cos(state.currentPose.theta));
+      const dyawShortest = Math.atan2(Math.sin(targetPose.theta - curNormTheta), Math.cos(targetPose.theta - curNormTheta));
+      state.p0 = { ...state.currentPose, theta: curNormTheta };
+      state.p1 = { ...targetPose, theta: curNormTheta + dyawShortest };
       state.v0 = { ...state.v1 };
 
       const isBw = Boolean(v.isMovingBackward);
@@ -1420,10 +1421,8 @@ function updateVehicleAnimation(deltaTime: number) {
       curY += state.v1.y * over * decay;
     }
 
-    let angleDiff = (state.p1.theta - state.p0.theta) % (2 * Math.PI);
-    if (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
-    if (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-    const curTheta = state.p0.theta + (3 * s2 - 2 * s3) * angleDiff;
+    const smoothS = 3 * s2 - 2 * s3;
+    const curTheta = state.p0.theta + smoothS * (state.p1.theta - state.p0.theta);
 
     state.currentPose.x = curX;
     state.currentPose.y = curY;

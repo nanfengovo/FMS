@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Fms.Domain.Orders;
 using Fms.Domain.Shared.Enums;
 using Fms.Domain.Shared.Geometry;
 using Fms.Domain.Traffic;
@@ -347,6 +348,65 @@ public class AdvancedNavigationKinematicsTests
         // 终点过冲时严格锁定切线方向，严禁反向掉头 180 度
         double headingErr = Math.Abs(Pose2D.NormalizeAngle(vehicle.Pose.ThetaRad - 0.0));
         Assert.True(headingErr < 0.1, $"前瞻锁定应防止 180 度翻转，实测朝向误差: {headingErr:F4} rad");
+    }
+
+    [Fact]
+    public void TrajectoryIndexZero_DirectsHeadingToFirstWaypoint_NeverDefaultsToZeroRadians()
+    {
+        // 模拟车辆从 (0, 0) 朝向 0 rad (东向)，目标点为正北 (0, 0.10) (北向 PI/2 rad)
+        // 距离前瞻阈值较小 (0.10m < 0.15m)，验证不会因为 index==0 导致 segTangent Atan2(0,0)=0 误将车头引向东
+        var vehicle = new VehicleAggregate
+        {
+            Id = "AMR-INDEX0-NORTH",
+            IsOnline = true,
+            Status = VehicleStatus.Running,
+            Pose = new Pose2D(0.0, 0.0, 0.0),
+            CurrentSpeed = 0.0,
+            TrajectoryPoints = new List<Point2D> { new(0.0, 0.10) },
+            CurrentTrajectoryIndex = 0
+        };
+
+        _dynamics.StepSimulation(vehicle, 0.05, DateTime.UtcNow);
+
+        // 车头应果断向北 (PI/2 > 0) 正向旋转加速，角速度应大于 0
+        Assert.True(vehicle.CurrentAngularVelocity > 0.05,
+            $"当起点目标在正北时，角速度应正向旋转朝向北 (PI/2)，实测角速度: {vehicle.CurrentAngularVelocity:F4} rad/s");
+    }
+
+    [Fact]
+    public void Standstill_180DegreeReverseTurn_HasDeterministicDirection_WithoutFlapping()
+    {
+        // 模拟车辆在静止状态 (CurrentAngularVelocity = 0, Speed = 0)，朝向 0 弧度
+        // 目标路径朝向恰好为车尾 -PI 或 PI 弧度 (180° 反向掉头)
+        var vehicle = new VehicleAggregate
+        {
+            Id = "AMR-180-STANDSTILL",
+            IsOnline = true,
+            Status = VehicleStatus.Running,
+            Pose = new Pose2D(10.0, 0.0, 0.0),
+            CurrentSpeed = 0.0,
+            CurrentAngularVelocity = 0.0,
+            TrajectoryPoints = new List<Point2D> { new(0.0, 0.0) }, // 朝西 (-PI) 掉头
+            CurrentTrajectoryIndex = 0
+        };
+
+        var now = DateTime.UtcNow;
+        double firstOmega = 0.0;
+
+        // 连续模拟多个时钟周期，确保旋转方向严格单调一致，严禁出现顺逆时针乱窜翻转
+        for (int i = 0; i < 5; i++)
+        {
+            _dynamics.StepSimulation(vehicle, 0.05, now.AddSeconds(i * 0.05));
+            if (i == 0)
+            {
+                firstOmega = vehicle.CurrentAngularVelocity;
+                Assert.NotEqual(0.0, firstOmega);
+            }
+            else
+            {
+                Assert.Equal(Math.Sign(firstOmega), Math.Sign(vehicle.CurrentAngularVelocity));
+            }
+        }
     }
 }
 

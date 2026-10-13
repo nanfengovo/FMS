@@ -82,7 +82,7 @@ public class VirtualAmrDynamics
         var targetPoint = vehicle.TrajectoryPoints[vehicle.CurrentTrajectoryIndex];
         var prevWaypoint = vehicle.CurrentTrajectoryIndex > 0
             ? vehicle.TrajectoryPoints[vehicle.CurrentTrajectoryIndex - 1]
-            : vehicle.TrajectoryPoints[0];
+            : currentPos;
 
         // 检查倒车标志
         bool isBackward = false;
@@ -119,7 +119,8 @@ public class VirtualAmrDynamics
 
         double segDx = targetPoint.X - prevWaypoint.X;
         double segDy = targetPoint.Y - prevWaypoint.Y;
-        double segTangent = Math.Atan2(segDy, segDx);
+        double segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
+        double segTangent = segLen > 1e-6 ? Math.Atan2(segDy, segDx) : vehicle.Pose.ThetaRad;
 
         double pathDx = lookaheadPoint.X - currentPos.X;
         double pathDy = lookaheadPoint.Y - currentPos.Y;
@@ -129,7 +130,7 @@ public class VirtualAmrDynamics
         // 关键防打转算法 (Heading Lock)：
         // 当靠近目标点 (前瞻向量长度 < 0.15m) 或前瞻矢量与当前段前进方向反向投影时，
         // 严格锁定当前段标称切线，彻底防止 atan2(dy, dx) 因终点微过冲产生 180 度航向反向跳跃导致原地莫名打转！
-        if (lookaheadDistSq >= 0.0225 && (pathDx * segDx + pathDy * segDy) >= 0)
+        if (lookaheadDistSq >= 0.0225 && (segLen < 1e-6 || (pathDx * segDx + pathDy * segDy) >= 0))
         {
             pathTangentTheta = Math.Atan2(pathDy, pathDx);
         }
@@ -198,9 +199,17 @@ public class VirtualAmrDynamics
         }
 
         // 180° 反向掉头防死锁振荡：当航向恰好正对车尾时，维持当前角速度旋转方向，防止顺逆时针随机跳跃
-        if (Math.Abs(absDelta - Math.PI) < 0.06 && Math.Abs(vehicle.CurrentAngularVelocity) > 0.05)
+        if (Math.Abs(absDelta - Math.PI) < 0.08)
         {
-            targetOmega = Math.Sign(vehicle.CurrentAngularVelocity) * Math.Abs(targetOmega);
+            if (Math.Abs(vehicle.CurrentAngularVelocity) > 0.01)
+            {
+                targetOmega = Math.Sign(vehicle.CurrentAngularVelocity) * Math.Abs(targetOmega);
+            }
+            else
+            {
+                // 静止启动时严格单向决策 (优先正向旋转)，杜绝因浮点微小扰动在 +PI 与 -PI 之间振荡
+                targetOmega = (deltaTheta >= 0 ? 1.0 : -1.0) * Math.Abs(targetOmega);
+            }
         }
 
         double maxOmegaDelta = maxAngularAcc * dtSec;
@@ -322,11 +331,11 @@ public class VirtualAmrDynamics
             targetPoint = vehicle.TrajectoryPoints[vehicle.CurrentTrajectoryIndex];
             prevWaypoint = vehicle.CurrentTrajectoryIndex > 0
                 ? vehicle.TrajectoryPoints[vehicle.CurrentTrajectoryIndex - 1]
-                : vehicle.TrajectoryPoints[0];
+                : currentPos;
 
             segDx = targetPoint.X - prevWaypoint.X;
             segDy = targetPoint.Y - prevWaypoint.Y;
-            double segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
+            segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
 
             if (segLen < 1e-5)
             {

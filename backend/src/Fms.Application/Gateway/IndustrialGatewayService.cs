@@ -54,7 +54,7 @@ public class IndustrialGatewayService : IIndustrialGatewayService
             Name = "半导体洁净室机台 PLC 网关 (Modbus-TCP)",
             Protocol = GatewayProtocol.ModbusTcp,
             Host = "127.0.0.1",
-            Port = simulatedPort,
+            Port = _simulatedModbusServer.Port,
             UnitId = 1,
             PollIntervalMs = 200,
             IsEnabled = true,

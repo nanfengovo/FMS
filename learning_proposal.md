@@ -53,6 +53,26 @@
 - **后果**：
   每当车辆到站减速停止的瞬间，所有倾斜受力的万向轮发生无物理过渡的瞬时硬复位，造成强烈的视觉突变和抖动感。
 
+### 2.5 缺陷五：航路起始段（Index 0）标称切线退化至 0 弧度 (Index 0 Tangent Singularity)
+- **机理分析**：
+  在航路起始时（`CurrentTrajectoryIndex == 0`，单点任务或车辆刚发车阶段），原动力学代码将前序路标 `prevWaypoint` 设为 `TrajectoryPoints[0]`，与目标点 `targetPoint` 重合。
+  导致切线增量 $\Delta x = 0, \Delta y = 0$，$\text{atan2}(0, 0)$ 恒等于 $0.0\,\text{rad}$（正东方向）。
+  当距离前瞻点较近触发切线保护时，目标航向被硬锁定至正东 $0^\circ$，若实际任务要求向北（$90^\circ$）发车，车辆在起步瞬间产生诡异的 $90^\circ$ 误偏转。
+- **修复对策**：
+  在 `CurrentTrajectoryIndex == 0` 时，前序参考点严格取当前物理车位 `currentPos`，且在几何重合（$\text{len} < 10^{-6}$）时优雅回退至车辆当前航向 `vehicle.Pose.ThetaRad`，彻底根除起步偏转。
+
+### 2.6 缺陷六：零速静止状态下 $180^\circ$ 掉头迟滞死锁与极性扰动 (Standstill 180° Tie-Breaking)
+- **机理分析**：
+  原迟滞规则仅在 $|\omega| > 0.05\,\text{rad/s}$ 时生效。当车辆处于完全静止状态（$\omega = 0$）接收到 $180^\circ$ 掉头指令时，浮点坐标微震可能导致 $\Delta\theta$ 在 $+\pi - \epsilon$ 与 $-\pi + \epsilon$ 之间振荡，导致角速度方向正负乱跳。
+- **修复对策**：
+  引入确定性单向决断律：在零速静止下严格选定确定方向自旋，一旦产生角速度立即锁定旋转符号，杜绝方向颤抖。
+
+### 2.7 缺陷七：二维地图渲染层（MapCanvas 与 MapStage）模除截断与位姿累积漂移
+- **机理分析**：
+  二维 PixiJS 视图 `MapCanvas.vue` 中遗留有模除逻辑 `(p1.theta - p0.theta) % (2*PI)`，且历史角度未正规化至主值区间 $[-\pi, \pi]$，长期运行后浮点累积导致跨割线跳跃。
+- **修复对策**：
+  全面采用最短连续相量展开 `curNormTheta + atan2(sin(target - curNorm), cos(target - curNorm))`，保证二维与三维数字孪生全域姿态无缝同步。
+
 ---
 
 ## 3. 已实施的技术方案与数学模型 (Implemented Solutions)
@@ -160,4 +180,4 @@ export function shortestAngle(from: number, to: number): number {
 | **平衡点高频颤振** | 角速度在 $\pm 0.8\,\text{rad/s}$ 间高频跳变 | 死区角速度严格输出 $0.0\,\text{rad/s}$ | **颤振完全消除** |
 | **万向脚轮复位冲击** | 停靠瞬间瞬间硬跳变至 $0^\circ$ | 平滑阻尼保持最后受力角 | **姿态自然逼真** |
 | **前端构建与测试** | 存在潜在类型与闭包语法风险 | `pnpm run build` 0 错误 (81/81 chunks) | **构建验证通过** |
-| **单元测试套件** | - | `dotnet test` **156 项全部通过** (0 失败) | **全绿通过** |
+| **单元测试套件** | - | `dotnet test` **158 项全部通过** (0 失败) | **全绿通过** |
