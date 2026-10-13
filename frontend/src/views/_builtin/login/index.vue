@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, provide, ref } from 'vue';
 import type { Component } from 'vue';
 import { NConfigProvider, darkTheme } from 'naive-ui';
 import type { GlobalThemeOverrides } from 'naive-ui';
@@ -29,6 +29,23 @@ const themeStore = useThemeStore();
 const { summary } = useLoginSummary();
 
 const isConsoleVisible = ref(true);
+const isLeftCollapsed = ref(false);
+const isRightCollapsed = ref(false);
+const isConverging = ref(false);
+const canvasRef = ref<{ triggerWarp?: () => void } | null>(null);
+
+function triggerConvergenceAnimation() {
+  if (isConverging.value) return;
+  isConverging.value = true;
+  canvasRef.value?.triggerWarp?.();
+}
+
+function cancelConvergence() {
+  isConverging.value = false;
+}
+
+provide('triggerLoginConvergence', triggerConvergenceAnimation);
+provide('cancelLoginConvergence', cancelConvergence);
 
 interface LoginModule {
   label: App.I18n.I18nKey;
@@ -315,14 +332,14 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
 </script>
 
 <template>
-  <div :class="['login-console', 'is-command-center', themeStore.darkMode ? 'is-dark' : 'is-light']">
+  <div :class="['login-console', 'is-command-center', themeStore.darkMode ? 'is-dark' : 'is-light', { 'is-converging': isConverging }]">
     <NConfigProvider
       :theme="themeStore.darkMode ? darkTheme : null"
       :theme-overrides="themeStore.darkMode ? darkCommandThemeOverrides : lightCommandThemeOverrides"
       class="login-console__theme"
     >
       <!-- Layer 1: 3D Semiconductor Fab Cleanroom Scene -->
-      <FactoryYardCanvas :dark="themeStore.darkMode" />
+      <FactoryYardCanvas ref="canvasRef" :dark="themeStore.darkMode" />
       <div class="console-vignette" />
 
       <!-- Layer 1.5: Floating 3D AMR HUD Badges & Holographic Spatial Zone Labels -->
@@ -423,15 +440,37 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
         </div>
       </header>
 
+      <!-- Left Dock Expand Handle -->
+      <Transition name="fade">
+        <button
+          v-if="isLeftCollapsed"
+          class="hud-dock-tab hud-dock-tab--left"
+          title="展开实时监控面板"
+          @click="isLeftCollapsed = false"
+        >
+          <span class="dock-tab__icon">❯</span>
+          <span class="dock-tab__label">实时监控</span>
+        </button>
+      </Transition>
+
       <!-- Layer 3: Left HUD Panel (Realtime Tasks & AMR Status Donut + Trend) -->
-      <aside class="hud-left glass-panel">
+      <aside :class="['hud-left', 'glass-panel', { 'is-collapsed': isLeftCollapsed }]">
         <!-- Section: Realtime Tasks -->
         <div class="panel-head">
           <div class="panel-head__title">
             <span class="section-icon">◎</span>
             <h2>实时任务</h2>
           </div>
-          <span class="panel-sub-label">调度队列 · 实时</span>
+          <div class="panel-head__actions">
+            <span class="panel-sub-label">调度队列 · 实时</span>
+            <button
+              class="panel-collapse-trigger"
+              title="收起左侧面板"
+              @click="isLeftCollapsed = true"
+            >
+              ❮
+            </button>
+          </div>
         </div>
         <div class="task-table">
           <div class="task-table__header">
@@ -539,15 +578,37 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
         </div>
       </aside>
 
+      <!-- Right Dock Expand Handle -->
+      <Transition name="fade">
+        <button
+          v-if="isRightCollapsed"
+          class="hud-dock-tab hud-dock-tab--right"
+          title="展开工厂地图面板"
+          @click="isRightCollapsed = false"
+        >
+          <span class="dock-tab__label">工厂地图</span>
+          <span class="dock-tab__icon">❮</span>
+        </button>
+      </Transition>
+
       <!-- Layer 3: Right HUD Panel (Cleanroom Map, Zone Status, Alarms) -->
-      <aside class="hud-right glass-panel">
+      <aside :class="['hud-right', 'glass-panel', { 'is-collapsed': isRightCollapsed }]">
         <!-- Section: Factory Map (Real 3D Interactive Mini-Twin) -->
         <div class="panel-head">
           <div class="panel-head__title">
             <span class="section-icon">◎</span>
             <h2>工厂地图</h2>
           </div>
-          <span class="panel-sub-label">{{ summary.mapName || '12-Inch Fab Cleanroom' }}</span>
+          <div class="panel-head__actions">
+            <span class="panel-sub-label">{{ summary.mapName || '12-Inch Fab Cleanroom' }}</span>
+            <button
+              class="panel-collapse-trigger"
+              title="收起右侧面板"
+              @click="isRightCollapsed = true"
+            >
+              ❯
+            </button>
+          </div>
         </div>
         
         <!-- 3D Mini Factory Map Viewport (Interactive Three.js Digital Twin) -->
@@ -1166,11 +1227,130 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
 .hud-left {
   left: 14px;
   bottom: 70px;
+  transition: transform 0.38s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+}
+
+.hud-left.is-collapsed {
+  transform: translateX(calc(-100% - 24px)) !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .hud-right {
   right: 14px;
   bottom: 70px;
+  transition: transform 0.38s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+}
+
+.hud-right.is-collapsed {
+  transform: translateX(calc(100% + 24px)) !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Panel Header Collapse Action Button */
+.panel-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-collapse-trigger {
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 229, 255, 0.08);
+  border: 1px solid rgba(0, 229, 255, 0.25);
+  border-radius: 4px;
+  color: #00e5ff;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.is-light .panel-collapse-trigger {
+  background: rgba(0, 90, 255, 0.08);
+  border-color: rgba(0, 90, 255, 0.25);
+  color: #005aff;
+}
+
+.panel-collapse-trigger:hover {
+  background: rgba(0, 229, 255, 0.25);
+  border-color: #00e5ff;
+  transform: scale(1.08);
+}
+
+.is-light .panel-collapse-trigger:hover {
+  background: rgba(0, 90, 255, 0.2);
+  border-color: #005aff;
+}
+
+/* Floating Dock Tabs on Screen Edges when Sidebars are Collapsed */
+.hud-dock-tab {
+  position: absolute;
+  top: 140px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hud-dock-tab--left {
+  left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+}
+
+.hud-dock-tab--right {
+  right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+}
+
+.is-dark .hud-dock-tab {
+  background: rgba(8, 24, 48, 0.88);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  color: #00e5ff;
+  box-shadow: 0 4px 16px rgba(0, 229, 255, 0.25);
+}
+
+.is-dark .hud-dock-tab:hover {
+  background: rgba(12, 36, 70, 0.95);
+  border-color: #00e5ff;
+  box-shadow: 0 6px 22px rgba(0, 229, 255, 0.45);
+}
+
+.is-light .hud-dock-tab {
+  background: rgba(255, 255, 255, 0.95);
+  border: 1.5px solid rgba(0, 90, 255, 0.35);
+  color: #005aff;
+  box-shadow: 0 4px 16px rgba(0, 90, 255, 0.18);
+}
+
+.is-light .hud-dock-tab:hover {
+  background: #ffffff;
+  border-color: #005aff;
+  box-shadow: 0 6px 24px rgba(0, 90, 255, 0.28);
+}
+
+.hud-dock-tab .dock-tab__icon {
+  font-size: 11px;
+}
+
+.hud-dock-tab .dock-tab__label {
+  font-family: var(--font-display, sans-serif);
+  letter-spacing: 0.05em;
 }
 
 /* Panel headings */
@@ -1787,31 +1967,123 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
   align-items: center;
   gap: 10px;
   padding: 10px 22px;
-  background: linear-gradient(135deg, rgba(8, 22, 42, 0.92) 0%, rgba(4, 12, 26, 0.95) 100%);
-  border: 1px solid #00e5ff;
   border-radius: 28px;
-  color: #e8f6ff;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 0 24px rgba(0, 229, 255, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(12px);
   transition: all 0.25s ease;
 }
 
-.floating-console-trigger:hover {
+.is-dark .floating-console-trigger {
+  background: linear-gradient(135deg, rgba(8, 22, 42, 0.92) 0%, rgba(4, 12, 26, 0.95) 100%);
+  border: 1px solid #00e5ff;
+  color: #e8f6ff;
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.is-dark .floating-console-trigger:hover {
   background: linear-gradient(135deg, rgba(12, 32, 60, 0.96) 0%, rgba(6, 18, 38, 0.98) 100%);
   box-shadow: 0 0 36px rgba(0, 229, 255, 0.65);
   transform: translateX(-50%) scale(1.04);
 }
 
-.trigger-badge {
+.is-dark .trigger-badge {
   padding: 2px 6px;
   border-radius: 3px;
   background: rgba(62, 224, 200, 0.2);
   color: #3ee0c8;
   font-size: 10px;
   font-family: monospace;
+}
+
+/* Light Mode Theme Adaptation for Floating Console Trigger */
+.is-light .floating-console-trigger {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(240, 246, 255, 0.94) 100%);
+  border: 1.5px solid rgba(0, 102, 255, 0.45);
+  color: #0b2046;
+  box-shadow: 0 8px 24px rgba(0, 102, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.is-light .floating-console-trigger:hover {
+  background: #ffffff;
+  border-color: #0066ff;
+  color: #0052cc;
+  box-shadow: 0 12px 32px rgba(0, 102, 255, 0.26);
+  transform: translateX(-50%) scale(1.04);
+}
+
+.is-light .floating-console-trigger .trigger-icon {
+  color: #0066ff;
+}
+
+.is-light .floating-console-trigger .trigger-text {
+  color: #0b2046;
+  font-weight: 700;
+}
+
+.is-light .trigger-badge {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  font-size: 10px;
+  font-family: monospace;
+  font-weight: 700;
+}
+
+/* ── UI Convergence Animation towards Center on Confirm Click ────────────── */
+.login-console.is-converging .hud-top {
+  transform: translateY(220px) scale(0.65);
+  opacity: 0;
+  filter: blur(12px);
+  pointer-events: none;
+  transition: all 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.login-console.is-converging .hud-left {
+  transform: translateX(420px) scale(0.6);
+  opacity: 0;
+  filter: blur(12px);
+  pointer-events: none;
+  transition: all 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.login-console.is-converging .hud-right {
+  transform: translateX(-420px) scale(0.6);
+  opacity: 0;
+  filter: blur(12px);
+  pointer-events: none;
+  transition: all 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.login-console.is-converging .hud-bottom {
+  transform: translateY(-180px) scale(0.65);
+  opacity: 0;
+  filter: blur(12px);
+  pointer-events: none;
+  transition: all 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.login-console.is-converging .login-stage {
+  transform: scale(0.92);
+  filter: brightness(1.6) drop-shadow(0 0 50px rgba(0, 229, 255, 0.8));
+  opacity: 0;
+  pointer-events: none;
+  transition: all 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.login-console.is-converging .fab-spatial-overlay {
+  transform: scale(1.3);
+  opacity: 0;
+  transition: all 0.6s ease;
+}
+
+.login-console.is-converging .factory-yard-canvas {
+  transform: scale(1.15);
+  filter: brightness(1.3);
+  transition: all 0.8s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .login-card__body {

@@ -807,7 +807,7 @@ function createLaserPathMesh(points: any[], mats: Mats) {
 }
 
 // ── Main Scene Runtime ────────────────────────────────────────────────────────
-export function createFactoryYardRuntime(host: HTMLElement, _initialDark = true) {
+export function createFactoryYardRuntime(host: HTMLElement, dark = true) {
   const mats = createMaterials();
   const scene = new THREE.Scene();
   scene.background = null;
@@ -865,8 +865,19 @@ export function createFactoryYardRuntime(host: HTMLElement, _initialDark = true)
   chargingLight.position.set(3.8, 1.5, 2.8);
   scene.add(chargingLight);
 
-  // 4. Ground Floor & Cleanroom Cyber Grid
-  const floorMat = new THREE.ShadowMaterial({ opacity: 0.18 });
+  // 4. Ground Floor & Cleanroom Cyber Grid (Procedural 300mm Fab Epoxy Tiles)
+  const floorTex = makeCleanroomFloorTexture();
+  floorTex.wrapS = THREE.RepeatWrapping;
+  floorTex.wrapT = THREE.RepeatWrapping;
+  floorTex.repeat.set(2, 2);
+
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: floorTex,
+    color: dark ? 0x22364c : 0xf2f7fc,
+    metalness: 0.38,
+    roughness: 0.18,
+    envMapIntensity: 1.2
+  });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(64, 54), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
@@ -892,7 +903,7 @@ export function createFactoryYardRuntime(host: HTMLElement, _initialDark = true)
   scene.add(litho);
 
   // 刻蚀区: Multi-chamber Etch Reactor Cluster Tool
-  const etch = createEtchCluster(mats);
+  const etch = createEtchClusterTool(mats);
   etch.position.set(4.8, 0, -3.6);
   scene.add(etch);
 
@@ -1078,10 +1089,25 @@ export function createFactoryYardRuntime(host: HTMLElement, _initialDark = true)
 
   return {
     setTheme(dark: boolean) {
-      floorMat.opacity = dark ? 0.22 : 0.08;
+      floorMat.color.setHex(dark ? 0x22364c : 0xf2f7fc);
       cleanSun.intensity = dark ? 1.8 : 2.4;
       hemi.intensity = dark ? 1.2 : 1.7;
       gridMat.opacity = dark ? 0.28 : 0.14;
+    },
+    triggerWarp() {
+      const startTime = performance.now();
+      const initialPos = camera.position.clone();
+      const targetPos = new THREE.Vector3(2.5, 3.2, 4.0);
+      const warpTick = () => {
+        const elapsed = (performance.now() - startTime) / 600;
+        if (elapsed < 1) {
+          const ease = elapsed * elapsed * (3 - 2 * elapsed);
+          camera.position.lerpVectors(initialPos, targetPos, ease);
+          camera.lookAt(baseLookAt);
+          requestAnimationFrame(warpTick);
+        }
+      };
+      warpTick();
     },
     setMouseParallax(normX: number, normY: number) {
       targetParallaxX = normX;

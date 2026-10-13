@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, inject, onMounted, reactive, ref } from 'vue';
 import { useAuthStore } from '@/store/modules/auth';
 import { useNaiveForm, useFormRules } from '@/hooks/common/form';
 import { localStg } from '@/utils/storage';
@@ -11,6 +11,8 @@ defineOptions({
 
 const authStore = useAuthStore();
 const { formRef, validate } = useNaiveForm();
+const triggerLoginConvergence = inject<(() => void) | null>('triggerLoginConvergence', null);
+const cancelLoginConvergence = inject<(() => void) | null>('cancelLoginConvergence', null);
 
 interface FormModel {
   userName: string;
@@ -54,9 +56,11 @@ function persistRememberMe() {
 async function handleSubmit() {
   loginError.value = '';
   await validate();
+  triggerLoginConvergence?.();
   persistRememberMe();
   await authStore.login(model.userName, model.password);
   if (!authStore.isLogin) {
+    cancelLoginConvergence?.();
     loginError.value = $t('page.login.console.loginFailed');
   }
 }
@@ -81,9 +85,11 @@ async function handleAccountLogin(account: Account) {
   loginError.value = '';
   model.userName = account.userName;
   model.password = account.password;
+  triggerLoginConvergence?.();
   persistRememberMe();
   await authStore.login(account.userName, account.password);
   if (!authStore.isLogin) {
+    cancelLoginConvergence?.();
     loginError.value = $t('page.login.console.demoFailed');
   }
 }

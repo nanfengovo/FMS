@@ -61,11 +61,17 @@ onUnmounted(() => {
   runtime?.dispose();
   runtime = null;
 });
+
+defineExpose({
+  triggerWarp() {
+    runtime?.triggerWarp();
+  }
+});
 </script>
 
 <template>
   <div :class="['factory-yard-container', dark ? 'is-dark' : 'is-light']" aria-hidden="true">
-    <!-- Photorealistic Cleanroom Fab Base Backdrop -->
+    <!-- Photorealistic Cleanroom Fab Base Backdrop (Depth Ambient Bokeh) -->
     <div ref="backdropRef" class="cleanroom-backdrop" />
     <!-- Dynamic 3D WebGL Overlay (laser tracks, moving AMRs, 3D HUD badges) -->
     <div ref="hostRef" class="factory-yard-canvas" />
@@ -96,13 +102,13 @@ onUnmounted(() => {
   background-position: center 46%;
   background-size: cover;
   background-repeat: no-repeat;
-  filter: saturate(1.15) contrast(1.08) brightness(1.03);
+  filter: blur(14px) saturate(0.85) opacity(0.28);
   will-change: transform;
   transition: filter 0.3s ease;
 }
 
 .factory-yard-container.is-light .cleanroom-backdrop {
-  filter: saturate(1.05) contrast(1.02) brightness(1.25);
+  filter: blur(14px) saturate(0.8) opacity(0.20) brightness(1.15);
 }
 
 .factory-yard-canvas {
