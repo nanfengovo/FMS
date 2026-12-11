@@ -4,10 +4,10 @@
 - **Milestone**: E2E Testing Track (Milestone E2E)
 - **Status**: **READY FOR EXECUTION & AUDITING**
 - **Artifacts Created**:
-  - Test Architecture Specification: `TEST_INFRA.md` (`TEST_INFRA.md`)
-  - Automated E2E Test Suite: `tests/e2e/log_center_e2e_suite.mjs` (`tests/e2e/log_center_e2e_suite.mjs`)
-  - Test Suite Runner: `tests/e2e/run_tests.sh` (`tests/e2e/run_tests.sh`)
-  - Readiness Declaration: `TEST_READY.md` (`TEST_READY.md`)
+  - Test Architecture Specification: `TEST_INFRA.md`
+  - Automated E2E Test Suite: `tests/e2e/log_center_e2e_suite.mjs`
+  - Test Suite Runner: `tests/e2e/run_tests.sh`
+  - Readiness Declaration: `TEST_READY.md`
 
 ---
 

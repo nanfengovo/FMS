@@ -1,0 +1,1 @@
+import{K as e,k as t,x as n}from"./vue.runtime.esm-bundler-BULczL5Q.js";import{t as r}from"./LogBrowser-DK2Iu3XC.js";var i=t({name:`logs_text`,__name:`index`,setup(t){return(t,i)=>(e(),n(r,{view:`text`}))}});export{i as default};

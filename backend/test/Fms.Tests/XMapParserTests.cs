@@ -100,11 +100,11 @@ public class XMapParserTests
         Assert.Equal(2, result.PointCloud.Count);
         Assert.Equal("Synthetic Demo Map", result.MapName);
 
-        var nodeP1 = result.Graph.GetNode("P1");
-        Assert.NotNull(nodeP1);
-        Assert.Equal(NodeType.Landmark, nodeP1.Type);
-        Assert.True(nodeP1.AllowRevolve);
-        Assert.Equal("both", nodeP1.SpinDirection);
+        var node = result.Graph.GetNode("P1");
+        Assert.NotNull(node);
+        Assert.Equal(NodeType.Landmark, node.Type);
+        Assert.True(node.AllowRevolve);
+        Assert.Equal("both", node.SpinDirection);
 
         var nodeCh = result.Graph.GetNode("CH-01");
         Assert.NotNull(nodeCh);
@@ -123,18 +123,15 @@ public class XMapParserTests
     }
 
     [Fact]
-    public async Task ParseReal52MbIndustrialXmapFile_SuccessIfPresent()
+    public async Task ParseBundledIndustrialDemo_ContainsSyntheticTopology()
     {
-        const string realPath = "benchmarks/maps/optional-local-demo.xmap";
-        if (!File.Exists(realPath)) return;
+        string demoPath = Path.Combine(AppContext.BaseDirectory, "industrial_demo.xmap");
 
         var parser = new XMapParserService();
-        var result = await parser.ParseXmapFileAsync(realPath, pointCloudDownsampleFactor: 30);
+        var result = await parser.ParseXmapFileAsync(demoPath);
 
-        Assert.True(result.Graph.Nodes.Count >= 1250, $"Expected >= 1250 nodes, got {result.Graph.Nodes.Count}");
-        Assert.True(result.Graph.Paths.Count >= 2500, $"Expected >= 2500 paths, got {result.Graph.Paths.Count}");
-        Assert.True(result.Graph.Zones.Count >= 30, $"Expected >= 30 zones, got {result.Graph.Zones.Count}");
-        Assert.True(result.TotalPointCloudCount > 600000, $"Expected > 600,000 points, got {result.TotalPointCloudCount}");
-        Assert.True(result.PointCloud.Count > 15000, $"Expected sampled point cloud > 15,000, got {result.PointCloud.Count}");
+        Assert.Equal(25, result.Graph.Nodes.Count);
+        Assert.Equal(40, result.Graph.Paths.Count);
+        Assert.Equal(25, result.TotalPointCloudCount);
     }
 }

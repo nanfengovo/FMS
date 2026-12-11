@@ -5,7 +5,9 @@ backend/src/Fms.HttpApi.Host/fms_industrial.db-*
 *.sourcelink.json
 .agents/
 .DS_Store
-.run/logs/*.log
-.run/*.pid
-**/bin/Debug/**
-**/obj/Debug/**
+.run/
+.img2threejs/
+**/bin/
+**/obj/
+**/TestResults/
+frontend/dist/

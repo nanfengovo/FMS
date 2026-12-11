@@ -1,6 +1,6 @@
 {
   "id": "site-a",
-  "name": "SITE-A Crystal Fab closed-loop pack",
+  "name": "Scenario A simulation pack",
   "usePresetBenchmark": true,
   "nodeAliases": {
     "22": "WB-01",

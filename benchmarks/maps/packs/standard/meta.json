@@ -1,6 +1,6 @@
 {
   "id": "standard",
-  "name": "FMS standard closed-loop pack",
+  "name": "Standard simulation pack",
   "usePresetBenchmark": true,
   "nodeAliases": {
     "22": "WB-01",

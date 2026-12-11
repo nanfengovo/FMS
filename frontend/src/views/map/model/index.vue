@@ -162,7 +162,7 @@ onMounted(async () => {
   await mapStore.loadCurrentMap();
 });
 
-// Load Industrial 52MB Real Vehicle Map
+// Upload a map background image
 async function handleUploadRaster(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -181,15 +181,15 @@ async function handleUploadRaster(event: Event) {
 }
 
 async function handleLoadIndustrialMap() {
-  if (!checkPermission('Fms.Map.Parse', '加载实车大地图')) return;
+  if (!checkPermission('Fms.Map.Parse', '加载示例地图')) return;
   isLoadingMap.value = true;
   try {
     const res = await mapStore.loadIndustrialDemo();
     window.$message?.success(
-      `成功载入工业实车 52MB 大地图！拓扑站点: ${res?.nodeCount ?? 1257} 个，航道: ${res?.pathCount ?? 2568} 条，互斥区: ${res?.zoneCount ?? 32} 个，SLAM点云: ${res?.totalPoints ?? 629423} 点`
+      `成功载入示例地图。拓扑站点: ${res?.nodeCount ?? 0} 个，航道: ${res?.pathCount ?? 0} 条，互斥区: ${res?.zoneCount ?? 0} 个，点云: ${res?.totalPoints ?? 0} 点`
     );
   } catch (e: any) {
-    window.$message?.error(`加载实车地图失败: ${e.message}`);
+    window.$message?.error(`加载示例地图失败: ${e.message}`);
   } finally {
     isLoadingMap.value = false;
   }
@@ -409,7 +409,7 @@ function selectPathAndFocus(pathId: string) {
             @click="handleLoadIndustrialMap"
           >
             <template #icon><div class="i-carbon-data-enrichment" /></template>
-            载入工业地图
+            载入示例地图
           </NButton>
           <label class="inline-flex">
             <input class="hidden" type="file" accept=".png,.jpg,.jpeg,.pgm,image/png,image/jpeg" @change="handleUploadRaster" />
@@ -934,7 +934,7 @@ function selectPathAndFocus(pathId: string) {
               <div class="flex items-center gap-3">
                 <span class="text-xs font-semibold text-slate-700 dark:text-slate-300">工业解析器格式:</span>
                 <NRadioGroup v-model:value="selectedFormat" size="small">
-                  <NRadioButton value="json">Industrial / Industrial JSON</NRadioButton>
+                  <NRadioButton value="json">工业 JSON</NRadioButton>
                   <NRadioButton value="xml">OpenTCS XML</NRadioButton>
                   <NRadioButton value="xmap">工业 XMAP 航网</NRadioButton>
                   <NRadioButton value="dxf">CAD DXF 矢量图</NRadioButton>

@@ -1,0 +1,801 @@
+{
+  "ErrMsg": "",
+  "Min_x": 0,
+  "Max_x": 20,
+  "Min_y": 0,
+  "Max_y": 20,
+  "Point": [
+    {
+      "ID": 1,
+      "Type": "ChargePoint",
+      "X": 0,
+      "Y": 0
+    },
+    {
+      "ID": 2,
+      "Type": "LandMark",
+      "X": 5,
+      "Y": 0
+    },
+    {
+      "ID": 3,
+      "Type": "LandMark",
+      "X": 10,
+      "Y": 0
+    },
+    {
+      "ID": 4,
+      "Type": "LandMark",
+      "X": 15,
+      "Y": 0
+    },
+    {
+      "ID": 5,
+      "Type": "JobPoint",
+      "X": 20,
+      "Y": 0
+    },
+    {
+      "ID": 6,
+      "Type": "LandMark",
+      "X": 0,
+      "Y": 5
+    },
+    {
+      "ID": 7,
+      "Type": "LandMark",
+      "X": 5,
+      "Y": 5
+    },
+    {
+      "ID": 8,
+      "Type": "LandMark",
+      "X": 10,
+      "Y": 5
+    },
+    {
+      "ID": 9,
+      "Type": "LandMark",
+      "X": 15,
+      "Y": 5
+    },
+    {
+      "ID": 10,
+      "Type": "LandMark",
+      "X": 20,
+      "Y": 5
+    },
+    {
+      "ID": 11,
+      "Type": "LandMark",
+      "X": 0,
+      "Y": 10
+    },
+    {
+      "ID": 12,
+      "Type": "LandMark",
+      "X": 5,
+      "Y": 10
+    },
+    {
+      "ID": 13,
+      "Type": "LandMark",
+      "X": 10,
+      "Y": 10
+    },
+    {
+      "ID": 14,
+      "Type": "LandMark",
+      "X": 15,
+      "Y": 10
+    },
+    {
+      "ID": 15,
+      "Type": "LandMark",
+      "X": 20,
+      "Y": 10
+    },
+    {
+      "ID": 16,
+      "Type": "LandMark",
+      "X": 0,
+      "Y": 15
+    },
+    {
+      "ID": 17,
+      "Type": "LandMark",
+      "X": 5,
+      "Y": 15
+    },
+    {
+      "ID": 18,
+      "Type": "LandMark",
+      "X": 10,
+      "Y": 15
+    },
+    {
+      "ID": 19,
+      "Type": "LandMark",
+      "X": 15,
+      "Y": 15
+    },
+    {
+      "ID": 20,
+      "Type": "LandMark",
+      "X": 20,
+      "Y": 15
+    },
+    {
+      "ID": 21,
+      "Type": "JobPoint",
+      "X": 0,
+      "Y": 20
+    },
+    {
+      "ID": 22,
+      "Type": "LandMark",
+      "X": 5,
+      "Y": 20
+    },
+    {
+      "ID": 23,
+      "Type": "LandMark",
+      "X": 10,
+      "Y": 20
+    },
+    {
+      "ID": 24,
+      "Type": "LandMark",
+      "X": 15,
+      "Y": 20
+    },
+    {
+      "ID": 25,
+      "Type": "JobPoint",
+      "X": 20,
+      "Y": 20
+    }
+  ],
+  "Path": [
+    {
+      "ID": 1,
+      "Type": "line",
+      "Point1": {
+        "ID": 1,
+        "Type": "ChargePoint",
+        "X": 0,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 2,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 0
+      }
+    },
+    {
+      "ID": 2,
+      "Type": "line",
+      "Point1": {
+        "ID": 1,
+        "Type": "ChargePoint",
+        "X": 0,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 6,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 3,
+      "Type": "line",
+      "Point1": {
+        "ID": 2,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 3,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 0
+      }
+    },
+    {
+      "ID": 4,
+      "Type": "line",
+      "Point1": {
+        "ID": 2,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 7,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 5,
+      "Type": "line",
+      "Point1": {
+        "ID": 3,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 4,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 0
+      }
+    },
+    {
+      "ID": 6,
+      "Type": "line",
+      "Point1": {
+        "ID": 3,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 8,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 7,
+      "Type": "line",
+      "Point1": {
+        "ID": 4,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 5,
+        "Type": "JobPoint",
+        "X": 20,
+        "Y": 0
+      }
+    },
+    {
+      "ID": 8,
+      "Type": "line",
+      "Point1": {
+        "ID": 4,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 9,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 9,
+      "Type": "line",
+      "Point1": {
+        "ID": 5,
+        "Type": "JobPoint",
+        "X": 20,
+        "Y": 0
+      },
+      "Point2": {
+        "ID": 10,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 10,
+      "Type": "line",
+      "Point1": {
+        "ID": 6,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 7,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 11,
+      "Type": "line",
+      "Point1": {
+        "ID": 6,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 11,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 12,
+      "Type": "line",
+      "Point1": {
+        "ID": 7,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 8,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 13,
+      "Type": "line",
+      "Point1": {
+        "ID": 7,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 12,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 14,
+      "Type": "line",
+      "Point1": {
+        "ID": 8,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 9,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 15,
+      "Type": "line",
+      "Point1": {
+        "ID": 8,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 13,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 16,
+      "Type": "line",
+      "Point1": {
+        "ID": 9,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 10,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 5
+      }
+    },
+    {
+      "ID": 17,
+      "Type": "line",
+      "Point1": {
+        "ID": 9,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 14,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 18,
+      "Type": "line",
+      "Point1": {
+        "ID": 10,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 5
+      },
+      "Point2": {
+        "ID": 15,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 19,
+      "Type": "line",
+      "Point1": {
+        "ID": 11,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 12,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 20,
+      "Type": "line",
+      "Point1": {
+        "ID": 11,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 16,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 21,
+      "Type": "line",
+      "Point1": {
+        "ID": 12,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 13,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 22,
+      "Type": "line",
+      "Point1": {
+        "ID": 12,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 17,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 23,
+      "Type": "line",
+      "Point1": {
+        "ID": 13,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 14,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 24,
+      "Type": "line",
+      "Point1": {
+        "ID": 13,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 18,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 25,
+      "Type": "line",
+      "Point1": {
+        "ID": 14,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 15,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 10
+      }
+    },
+    {
+      "ID": 26,
+      "Type": "line",
+      "Point1": {
+        "ID": 14,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 19,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 27,
+      "Type": "line",
+      "Point1": {
+        "ID": 15,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 10
+      },
+      "Point2": {
+        "ID": 20,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 28,
+      "Type": "line",
+      "Point1": {
+        "ID": 16,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 17,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 29,
+      "Type": "line",
+      "Point1": {
+        "ID": 16,
+        "Type": "LandMark",
+        "X": 0,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 21,
+        "Type": "JobPoint",
+        "X": 0,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 30,
+      "Type": "line",
+      "Point1": {
+        "ID": 17,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 18,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 31,
+      "Type": "line",
+      "Point1": {
+        "ID": 17,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 22,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 32,
+      "Type": "line",
+      "Point1": {
+        "ID": 18,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 19,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 33,
+      "Type": "line",
+      "Point1": {
+        "ID": 18,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 23,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 34,
+      "Type": "line",
+      "Point1": {
+        "ID": 19,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 20,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 15
+      }
+    },
+    {
+      "ID": 35,
+      "Type": "line",
+      "Point1": {
+        "ID": 19,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 24,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 36,
+      "Type": "line",
+      "Point1": {
+        "ID": 20,
+        "Type": "LandMark",
+        "X": 20,
+        "Y": 15
+      },
+      "Point2": {
+        "ID": 25,
+        "Type": "JobPoint",
+        "X": 20,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 37,
+      "Type": "line",
+      "Point1": {
+        "ID": 21,
+        "Type": "JobPoint",
+        "X": 0,
+        "Y": 20
+      },
+      "Point2": {
+        "ID": 22,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 38,
+      "Type": "line",
+      "Point1": {
+        "ID": 22,
+        "Type": "LandMark",
+        "X": 5,
+        "Y": 20
+      },
+      "Point2": {
+        "ID": 23,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 39,
+      "Type": "line",
+      "Point1": {
+        "ID": 23,
+        "Type": "LandMark",
+        "X": 10,
+        "Y": 20
+      },
+      "Point2": {
+        "ID": 24,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 20
+      }
+    },
+    {
+      "ID": 40,
+      "Type": "line",
+      "Point1": {
+        "ID": 24,
+        "Type": "LandMark",
+        "X": 15,
+        "Y": 20
+      },
+      "Point2": {
+        "ID": 25,
+        "Type": "JobPoint",
+        "X": 20,
+        "Y": 20
+      }
+    }
+  ]
+}

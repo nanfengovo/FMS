@@ -7,6 +7,8 @@ import GlobalLogo from '../global-logo/index.vue';
 import GlobalBreadcrumb from '../global-breadcrumb/index.vue';
 import UserAvatar from './components/user-avatar.vue';
 import DeviceLayoutSwitch from './components/device-layout-switch.vue';
+import { useAuth } from '@/hooks/business/auth';
+import BrandingManager from '@/components/fms/BrandingManager.vue';
 
 defineOptions({
   name: 'GlobalHeader'
@@ -25,6 +27,7 @@ defineProps<Props>();
 
 const appStore = useAppStore();
 const themeStore = useThemeStore();
+const { hasAuth } = useAuth();
 const { isFullscreen, toggle } = useFullscreen();
 </script>
 
@@ -37,6 +40,7 @@ const { isFullscreen, toggle } = useFullscreen();
       <GlobalBreadcrumb v-if="!appStore.isMobile" class="ml-12px" />
     </div>
     <div class="h-full flex-y-center justify-end">
+      <BrandingManager v-if="hasAuth('Fms.System')" />
       <FullScreen v-if="!appStore.isMobile" :full="isFullscreen" @click="toggle" />
       <DeviceLayoutSwitch />
       <LangSwitch

@@ -30,11 +30,9 @@ export function setupLoading() {
     })
     .join('\n');
 
-  const logoFilter = darkMode ? 'filter:brightness(2.15) saturate(1.15);' : '';
-
   const loading = `
 <div class="fixed-center flex-col bg-layout" style="${cssVars}">
-  <img src="/logo.svg" alt="调度 FMS" style="height:28px;width:auto;max-width:min(420px,80vw);${logoFilter}" />
+  <img src="/api/fms/branding/logo" alt="FMS" style="width:64px;height:64px;object-fit:contain" />
   <div class="w-56px h-56px my-36px">
     <div class="relative h-full animate-spin">
       ${dot}

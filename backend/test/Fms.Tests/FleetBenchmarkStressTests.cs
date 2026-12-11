@@ -1,4 +1,3 @@
-using Fms.Application.Map;
 using Fms.Engine;
 using Xunit;
 
@@ -7,35 +6,20 @@ namespace Fms.Tests;
 public class FleetBenchmarkStressTests
 {
     [Fact]
-    public async Task FleetBenchmark_30Vehicles_InLargeTopology_ExecutesUnderRealtimeLimit()
+    public void FleetBenchmark_25Vehicles_ExecutesUnderRealtimeLimit()
     {
-        var parser = new XMapParserService();
         var engine = new DispatchEngine();
 
-        // 载入真实工业 1257 站点大地图
-        string xmapPath = "benchmarks/maps/optional-local-demo.xmap";
-        if (System.IO.File.Exists(xmapPath))
+        // 构建合成拓扑用于压力测试。
+        for (int i = 0; i < 50; i++)
         {
-            using var fs = System.IO.File.OpenRead(xmapPath);
-            var res = await parser.ParseXmapXmlAsync(fs);
-            Assert.NotEmpty(res.Graph.Nodes);
-            engine.Graph.Clear();
-            foreach (var n in res.Graph.Nodes) engine.Graph.AddNode(n);
-            foreach (var p in res.Graph.Paths) engine.Graph.AddPath(p);
+            engine.Graph.AddNode(new Domain.Topology.MapNode($"NODE-{i}", new Domain.Shared.Geometry.Point2D(i * 5, (i % 5) * 5)));
         }
-        else
+        for (int i = 0; i < 49; i++)
         {
-            // Fallback: 如果大地图文件不存在，构建 50 站点测试拓扑
-            for (int i = 0; i < 50; i++)
-            {
-                engine.Graph.AddNode(new Domain.Topology.MapNode($"NODE-{i}", new Domain.Shared.Geometry.Point2D(i * 5, (i % 5) * 5)));
-            }
-            for (int i = 0; i < 49; i++)
-            {
-                var p1 = new Domain.Shared.Geometry.Point2D(i * 5, (i % 5) * 5);
-                var p2 = new Domain.Shared.Geometry.Point2D((i + 1) * 5, ((i + 1) % 5) * 5);
-                engine.Graph.AddPath(new Domain.Topology.StraightLinePath($"P-{i}", $"NODE-{i}", $"NODE-{i+1}", p1, p2));
-            }
+            var p1 = new Domain.Shared.Geometry.Point2D(i * 5, (i % 5) * 5);
+            var p2 = new Domain.Shared.Geometry.Point2D((i + 1) * 5, ((i + 1) % 5) * 5);
+            engine.Graph.AddPath(new Domain.Topology.StraightLinePath($"P-{i}", $"NODE-{i}", $"NODE-{i+1}", p1, p2));
         }
 
         // 运行 25 台车高并发压力基准测试 (50 拍 100ms 推进)

@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Content Include="..\..\..\benchmarks\maps\industrial_demo.xmap" Link="industrial_demo.xmap" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

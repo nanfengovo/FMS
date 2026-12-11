@@ -425,11 +425,11 @@ function applySandboxPreset(presetKey: 'site-a' | 'site-b' | 'site-c' | 'site-d'
     sandbox.taskType = 'MHS_PASSBOX_TX';
     sandbox.sourcePoint = src;
     sandbox.targetPoint = dst;
-    sandbox.cargoId = 'MAG-ERACK-08';
+    sandbox.cargoId = 'MAG-08';
     sandbox.priority = 75;
   } else if (presetKey === 'site-c') {
     handleProfileSelect('site-c');
-    sandbox.taskSerial = `SD-ELEV-${Date.now().toString().slice(-4)}`;
+    sandbox.taskSerial = `SITE-C-ELEV-${Date.now().toString().slice(-4)}`;
     sandbox.taskType = 'ARS_CROSS_FLOOR';
     sandbox.sourcePoint = src;
     sandbox.targetPoint = dst;
@@ -437,15 +437,15 @@ function applySandboxPreset(presetKey: 'site-a' | 'site-b' | 'site-c' | 'site-d'
     sandbox.priority = 90;
   } else if (presetKey === 'site-d') {
     handleProfileSelect('site-d');
-    sandbox.taskSerial = `TJ-MOLD-${Date.now().toString().slice(-4)}`;
-    sandbox.taskType = 'GENERIC_MAGAZINE_FEED';
+    sandbox.taskSerial = `SITE-D-${Date.now().toString().slice(-4)}`;
+    sandbox.taskType = 'MAGAZINE_FEED';
     sandbox.sourcePoint = src;
     sandbox.targetPoint = dst;
-    sandbox.cargoId = 'MAGAZINE-TJ-55';
+    sandbox.cargoId = 'MAGAZINE-55';
     sandbox.priority = 80;
   } else {
     handleProfileSelect('standard');
-    sandbox.taskSerial = `SIA-STD-${Date.now().toString().slice(-4)}`;
+    sandbox.taskSerial = `STD-${Date.now().toString().slice(-4)}`;
     sandbox.taskType = 'task';
     sandbox.sourcePoint = src;
     sandbox.targetPoint = dst;
@@ -534,7 +534,7 @@ onUnmounted(() => {
             <span class="rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2 py-0.5 text-10px font-mono text-sky-600 dark:text-sky-400">FMS TM-V1 / Multi-RCS Compatible</span>
           </div>
           <p class="text-13px text-slate-500 dark:text-slate-400 mt-1">
-            充当标准调度交通管控调度核心 (TM/TC)，无缝兼容场景 A (SITE-A)、场景 B (SITE-B)、场景 C (SITE-C)、场景 D (SITE-D) 等多厂区非标流程
+            配置调度接口、回调地址和不同仿真场景的通信参数。
           </p>
         </div>
       </div>
@@ -1132,7 +1132,7 @@ onUnmounted(() => {
           </div>
           <div>
             <h2 class="text-sm font-semibold text-slate-900 dark:text-white">全流程报文联调沙箱 (Task Simulation Sandbox)</h2>
-            <p class="text-11px text-slate-500">支持一键装载不同厂区真实项目报文，驱动车辆在地图上真实移动并执行工艺动作</p>
+            <p class="text-11px text-slate-500">载入示例报文，驱动仿真车辆移动并执行工艺动作</p>
           </div>
         </div>
 
@@ -1149,7 +1149,7 @@ onUnmounted(() => {
             class="px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 text-11px font-medium hover:bg-purple-100 transition-all"
             @click="applySandboxPreset('site-b')"
           >
-            场景 B (FLEET)
+            场景 B
           </button>
           <button
             class="px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 text-11px font-medium hover:bg-amber-100 transition-all"
@@ -1161,7 +1161,7 @@ onUnmounted(() => {
             class="px-2.5 py-1 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 text-11px font-medium hover:bg-teal-100 transition-all"
             @click="applySandboxPreset('site-d')"
           >
-            场景 D (Generic)
+            场景 D
           </button>
           <button
             class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-11px font-medium hover:bg-slate-100 transition-all"

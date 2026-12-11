@@ -1,6 +1,6 @@
 {
   "id": "site-b",
-  "name": "SITE-B e-Rack closed-loop pack",
+  "name": "Scenario B simulation pack",
   "description": "默认使用内置洁净室基准图；将 RCS 数字点位映射到 STK/WB 站点。可将项目 mapinfo/xmap 放入本目录覆盖。",
   "usePresetBenchmark": true,
   "nodeAliases": {

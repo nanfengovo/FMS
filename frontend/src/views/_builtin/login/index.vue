@@ -12,6 +12,7 @@ import LangSwitch from '@/components/common/lang-switch.vue';
 import { formatKpi, useLoginSummary } from './composables/use-login-summary';
 import FactoryYardCanvas from './scene/factory-yard-canvas.vue';
 import Mini3dFactoryMap from './scene/mini-3d-factory-map.vue';
+import BrandLogo from '@/components/common/brand-logo.vue';
 import PwdLogin from './modules/pwd-login.vue';
 import CodeLogin from './modules/code-login.vue';
 import Register from './modules/register.vue';
@@ -313,10 +314,7 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
       <header class="fab-top-island">
         <!-- Brand & System Identity -->
         <div class="brand">
-          <div class="brand__logo-wrap">
-            <img src="/logo.svg" alt="调度 FMS" class="brand__logo-img" />
-          </div>
-          <div class="brand__divider" />
+          <BrandLogo class="brand__logo" />
           <div class="brand__text">
             <h1 class="brand__title">半导体调度中枢</h1>
             <p class="brand__sub">AMR FLEET DISPATCH OS</p>
@@ -582,7 +580,7 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
       <!-- Layer 4: Floating Status & Security Footer -->
       <footer class="fab-bottom-strip">
         <div class="bottom-strip__left">
-          <span class="corp-brand">移动机器人调度 · FMS DUAL-STEER FMS</span>
+          <span class="corp-brand">移动机器人调度 · FMS</span>
         </div>
         <div class="bottom-strip__center">
           <span class="tech-spec">SEMI E84/E88 晶圆搬运规范 · 毫秒级抗死锁时空路由 · 256-BIT 国密通信</span>
@@ -780,23 +778,9 @@ const lightCommandThemeOverrides: GlobalThemeOverrides = {
   white-space: nowrap;
 }
 
-.brand__logo-wrap {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.brand__logo-img {
-  height: 20px;
-  width: auto;
-  max-width: 170px;
-  object-fit: contain;
-}
-
-.brand__divider {
-  width: 1px;
-  height: 20px;
-  background: var(--login-line);
+.brand__logo {
+  width: 52px;
+  height: 40px;
   flex-shrink: 0;
 }
 

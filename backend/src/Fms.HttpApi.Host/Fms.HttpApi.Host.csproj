@@ -21,6 +21,8 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <Content Include="..\..\..\benchmarks\maps\packs\**\*" Link="map-packs\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\..\benchmarks\maps\industrial_demo.xmap" Link="industrial_demo.xmap" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\..\frontend\public\brand\default-logo.png" Link="default-logo.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

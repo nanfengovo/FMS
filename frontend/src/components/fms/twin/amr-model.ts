@@ -3,7 +3,7 @@
  *
  * 支持两类半导体工厂核心机型，根据车型定义及业务场景动态加载：
  * 1. 协作机器人 (Collaborative Composite AMR):
- *    - 原型：工业 / AMR AMR 协作复合移动机器人 + CollaborativeArm 6轴协作臂
+ *    - 造型：协作复合移动机器人与六轴机械臂
  *    - 配备：8 储位旋转料架、6 轴协作机械臂、晶圆弹匣夹爪、三色状态指示灯塔、车载 HMI
  * 2. 顶升机器人 (Latent Lifter AMR):
  *    - 原型：半导体洁净室低重心潜伏顶升机器人 (1180 x 740 x 280 mm)
@@ -241,7 +241,7 @@ interface ArmBuild {
 
 function createArm(kit: TwinKit, detail: AmrDetail): ArmBuild {
   const root = new THREE.Group();
-  root.name = 'cobot-collaborativearm';
+  root.name = 'collaborative-arm';
   const shell = cobotShell(kit);
   const full = detail === 'full';
 
@@ -478,7 +478,7 @@ function staticLifterBodyParts(kit: TwinKit, detail: 'full' | 'mid') {
 
 /* ================================================================== 3. 模型构建工厂 */
 
-/** 构建协作机器人 (AMR 复合移动机器人) */
+/** 构建协作机器人 (移动机器人 复合移动机器人) */
 export function buildCollaborativeAmr(kit: TwinKit, detail: AmrDetail): AmrRig {
   const group = new THREE.Group();
   group.name = `amr-collab-${detail}`;

@@ -1,6 +1,6 @@
 {
   "id": "site-d",
-  "name": "SITE-D Molding closed-loop pack",
+  "name": "Scenario D simulation pack",
   "usePresetBenchmark": true,
   "nodeAliases": {
     "22": "WB-01",

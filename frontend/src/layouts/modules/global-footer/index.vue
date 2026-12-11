@@ -6,7 +6,7 @@ defineOptions({
 
 <template>
   <DarkModeContainer class="h-full flex-center text-12px text-gray-500 font-mono">
-    <span>FMS FMS</span>
+    <span>FMS</span>
   </DarkModeContainer>
 </template>
 

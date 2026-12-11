@@ -5,11 +5,11 @@
 - **后端架构**: .NET 10.0 + ABP vNext 模块化单体分层架构 (Clean Architecture)，核心调度内核采用 100% 内存驱动 + `System.Threading.Channels` 异步无锁流式写入。
 - **前端架构**: Vue 3 + Soybean Admin 风格设计规范 (Naive UI + UnoCSS + Pinia) + **PixiJS v8** 60FPS WebGL 硬件加速矢量地图与车辆动态位姿平滑插值渲染 (LERP)。
 - **硬件适配协议**:
-  - **工业 (Industrial MRC/PUSHCONFIG)**: HTTP REST 协议规范。
+  - **工业 HTTP**: 通用 HTTP REST 适配器。
   - **欧洲工业标准 VDA 5050 v2.0**: 基于 MQTT 的规范化订单、即时动作与状态遥测。
   - **虚拟化驱动 (Simulated AMR)**: 纯内存运动学积分动力学仿真器。
 - **上层系统对接**: 严格按照调度及 RCS 外部接口文档标准规范实现，作为服务端侦听 `9999` 端口，向上层 RCS (`9000` 端口) 提供带任务类型分流前缀 (`/PA`) 的双向异步回调。
-- **低代码工艺编排**: 借鉴工业 (Industrial) 可视化 DAG 动作流，支持取料、放料、等待、条件分支与自动回充动作。
+- **低代码工艺编排**: 可视化 DAG 动作流，支持取料、放料、等待、条件分支与自动回充动作。
 
 ---
 
@@ -17,14 +17,14 @@
 
 ```text
 AGV_AMR_FmsPlatform/
-├── backend/                              # .NET 10 调度后端解决方案 (FmsPlatform.sln)
+├── backend/                              # .NET 10 调度后端解决方案 (FmsPlatform.slnx)
 │   ├── src/
 │   │   ├── Fms.Domain.Shared/            # 几何基础 (Point2D, Pose2D, BezierMath 导数/曲率/弧长积分), 领域枚举
 │   │   ├── Fms.Domain/                   # 拓扑图、三次贝塞尔路径、互斥锁区、车辆聚合根、BMS模型、DAG工作流
 │   │   ├── Fms.Algorithm/                # A* 路由、Wait-For Graph 死锁圈检测、支线避让 (Avoidance Solver)
 │   │   ├── Fms.Engine/                   # 虚拟运动学解算器、中央内存调度引擎、场景自动化测试器 (ScenarioRunner)
 │   │   ├── Fms.Adapters.Simulated/       # 纯内存仿真 AMR 硬件驱动适配器
-│   │   ├── Fms.Adapters.Industrial/          # 工业 MRC HTTP 驱动适配器
+│   │   ├── Fms.Adapters.Industrial/      # 工业 HTTP 驱动适配器
 │   │   ├── Fms.Adapters.Vda5050/         # VDA 5050 MQTT 驱动适配器
 │   │   ├── Fms.Application/              # XMAP 解析器 (支持 60 万激光点云)、RCS 9000 端口多前缀回调服务
 │   │   ├── Fms.EntityFrameworkCore/      # SQLite / EF Core 异步批量落库与事件溯源持久化骨架
@@ -39,7 +39,7 @@ AGV_AMR_FmsPlatform/
 │   │   ├── views/map-workbench/          # 地图与拓扑工作台 (贝塞尔曲率检查、图层控制、XMAP/mapinfo.json 上传)
 │   │   └── views/workflow/               # 工业低代码 DAG 动作流编排器
 ├── benchmarks/                           # 自动化基准测试用例集
-│   ├── maps/                             # 真实工业地图 (FMS 贝塞尔地图, 工业 52MB XMAP 点云地图)
+│   ├── maps/                             # 合成网格示例地图及场景地图包
 │   └── scenarios/                        # 窄道对头死锁基准、5-AMR 高并发网格吞吐量基准 YAML
 ```
 
@@ -47,14 +47,15 @@ AGV_AMR_FmsPlatform/
 
 ## 快速启动指南
 
-### 1. 启动后端引擎 (默认托管前端 SPA)
+### 1. 启动后端引擎
 ```bash
 cd backend
 dotnet build
 dotnet test
 dotnet run --project src/Fms.HttpApi.Host/Fms.HttpApi.Host.csproj
 ```
-后端服务将在 `http://localhost:9999` 启动：
+后端服务将在 `http://localhost:9999` 启动。若要由后端托管前端，先在 `frontend` 运行 `pnpm exec vite build --mode prod --outDir ../backend/src/Fms.HttpApi.Host/wwwroot --emptyOutDir`。
+
 - **Web 可视化控制台**: `http://localhost:9999/`
 - **Swagger API 文档**: `http://localhost:9999/swagger`
 - **SignalR 实时管道**: `http://localhost:9999/hubs/fms`
@@ -65,13 +66,16 @@ cd frontend
 pnpm install
 pnpm dev
 ```
-打开 `http://localhost:5173/` 即可进行前端热重载开发，API 和 WebSocket 均已配置自动代理至 `9999` 端口。
+打开 `http://localhost:9527/` 即可进行前端热重载开发，API 和 WebSocket 均已配置自动代理至 `9999` 端口。
+
+管理员登录后可通过顶部的“更换 Logo”选择并预览图片，保存后用于登录页、侧栏和浏览器图标。Logo 保存在平台数据库中，也可在同一窗口恢复内置标识。
 
 ---
 
-## 外部 RCS 调度接口说明 (`调度外部http接口.pdf`)
+## 外部 RCS 调度接口说明
 
 调度系统侦听 `9999` 端口，上层 RCS 侦听 `9000` 端口。
+对接系统和既有回调配置需要使用下列路径。
 
 | 接口分类 | 路径 | 方法 | 功能描述 |
 | :--- | :--- | :--- | :--- |
@@ -80,8 +84,6 @@ pnpm dev
 | **RCS 调调度** | `/api/v1/dispatch/task_delete` | POST | 终止或取消指定流水号任务 |
 | **调度回写 RCS** | `/{type}/api/v1/dispatch/task_info` | POST | 任务状态节点跳变汇报 (带工艺前缀如 `/PA`) |
 | **调度回写 RCS** | `/{type}/api/v1/dispatch/report_robot_status` | POST | 1 秒周期车队电量与位姿全量汇报 |
-| **调度回写 RCS** | `/{type}/api/v1/dispatch/device_ctrl` | POST | 升降机/风淋门/对接机台工艺联锁请求 |
-| **调度回写 RCS** | `/{type}/api/v1/dispatch/stk_apply_info` | POST | STK 自动立库仓位预约与申请 |
 
 ---
 

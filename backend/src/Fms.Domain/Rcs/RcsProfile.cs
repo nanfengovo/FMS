@@ -74,8 +74,8 @@ public class RcsProfile
             new RcsProfile
             {
                 Id = "standard",
-                Name = "调度标准 (FMS TM-V1)",
-                Description = "调度标准调度外部 HTTP 接口规范，根路径统一回调",
+                Name = "标准调度配置",
+                Description = "通用 HTTP 调度接口，使用根路径回调",
                 RcsBaseUrl = "http://127.0.0.1:9000",
                 PushServerUrl = "http://127.0.0.1:9000/api/v1/dispatch/report_robot_status",
                 PushEnabled = true,
@@ -84,7 +84,7 @@ public class RcsProfile
                 EnableRfidCallback = false,
                 HandshakeMode = "Sandbox",
                 AlwaysRequestActionPermission = false,
-                MapPackId = "default",
+                MapPackId = "standard",
                 AutoPermitInSimulation = true,
                 AutoRfidVerifiedInSimulation = true,
                 DefaultVehicleSerials = new List<string> { "1", "2", "3" },
@@ -99,8 +99,8 @@ public class RcsProfile
             new RcsProfile
             {
                 Id = "site-a",
-                Name = "场景 A (SITE-A-Crystal-Fab)",
-                Description = "对接 场景 A/RCS（listen 44306，支持 /{type} 前缀与 RFID）。若用 SITE-A—RCS 产品线（:9000、无前缀），请关掉 UseTypePrefixOnCallback 并把 BaseUrl 改为 :9000",
+                Name = "场景 A（前缀与 RFID）",
+                Description = "使用任务类型前缀与 RFID 校验，默认回调端口 44306",
                 RcsBaseUrl = "http://127.0.0.1:44306",
                 PushServerUrl = "http://127.0.0.1:44306/api/v1/dispatch/report_robot_status",
                 PushEnabled = true,
@@ -124,8 +124,8 @@ public class RcsProfile
             new RcsProfile
             {
                 Id = "site-b",
-                Name = "场景 B (SITE-B e-Rack)",
-                Description = "Erack RCS listen :9000；无 /PA/ 前缀、无 check_cargo_rfid；STKC/传递窗为并行 HTTP，不走 Dispatch",
+                Name = "场景 B（设备对接）",
+                Description = "使用根路径回调，设备请求通过独立接口处理",
                 RcsBaseUrl = "http://127.0.0.1:9000",
                 PushServerUrl = "http://127.0.0.1:9000/api/v1/dispatch/report_robot_status",
                 PushEnabled = true,
@@ -149,8 +149,8 @@ public class RcsProfile
             new RcsProfile
             {
                 Id = "site-c",
-                Name = "场景 C (SITE-C 跨楼层 MCS)",
-                Description = "Dispatch 走 跨楼层/aspnet-core（:9000）；COP/MT WinForms 为 TCP 非本协议。无 /PA/、通常无 check_cargo_rfid；电梯走 OPC",
+                Name = "场景 C（跨楼层）",
+                Description = "使用根路径回调，支持跨楼层仿真",
                 RcsBaseUrl = "http://127.0.0.1:9000",
                 PushServerUrl = "http://127.0.0.1:9000/api/v1/dispatch/report_robot_status",
                 PushEnabled = true,
@@ -174,8 +174,8 @@ public class RcsProfile
             new RcsProfile
             {
                 Id = "site-d",
-                Name = "场景 D (SITE-D Molding)",
-                Description = "Molding_RCS listen :9000；RFID 成功码历史实现为 1/2（PDF 为 3/4，FMS 两侧均认）；无 /PA/ 前缀",
+                Name = "场景 D（RFID）",
+                Description = "使用根路径回调，支持 RFID 校验结果码 1/2 和 3/4",
                 RcsBaseUrl = "http://127.0.0.1:9000",
                 PushServerUrl = "http://127.0.0.1:9000/api/v1/dispatch/report_robot_status",
                 PushEnabled = true,

@@ -131,17 +131,17 @@ public class MapController : ControllerBase
     }
 
     /// <summary>
-    /// 一键载入本地工业实车工业地图 (Synthetic Demo Map.xmap)
+    /// 载入随应用提供的仿真示例地图。
     /// </summary>
     [RequiresPermission(FmsPermissions.MapParse)]
     [Authorize]
     [HttpPost("load-industrial-demo")]
     public async Task<IActionResult> LoadIndustrialDemo()
     {
-        const string demoPath = "benchmarks/maps/optional-local-demo.xmap";
+        string demoPath = Path.Combine(AppContext.BaseDirectory, "industrial_demo.xmap");
         if (!System.IO.File.Exists(demoPath))
         {
-            return NotFound(new { error = $"Demo map file not found at: {demoPath}" });
+            return NotFound(new { error = "示例地图文件不存在" });
         }
 
         var result = await _fmsAppService.LoadXmapFromFileAsync(demoPath);

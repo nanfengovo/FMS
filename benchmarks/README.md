@@ -5,8 +5,8 @@
 ## 目录结构
 
 - `maps/`
-  - `fms_mapinfo.json`: 调度标准拓扑地图（431KB），包含完整的三次贝塞尔平滑倒角与分支拐角。
-  - `industrial_demo.xmap`: 工业标准 XML 地图（52MB），包含 60 万激光雷达点云与微元圆弧拓扑。
+  - `standard_mapinfo.json`: 合成的 25 节点网格拓扑。
+  - `industrial_demo.xmap`: 同一合成拓扑的 XMAP 示例。
 - `scenarios/`
   - `cleanroom_narrow_aisle.yaml`: 半导体洁净室窄道对头死锁基准（AMR-101 与 AMR-102 互冲，验证等待图闭环检测与支线避让）。
   - `five_amr_cleanroom_throughput.yaml`: 5 车高并发网格吞吐量基准。

@@ -1,6 +1,6 @@
 {
   "id": "site-c",
-  "name": "SITE-C MT closed-loop pack",
+  "name": "Scenario C simulation pack",
   "usePresetBenchmark": true,
   "nodeAliases": {
     "22": "WB-01",
